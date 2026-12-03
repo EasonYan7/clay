@@ -25,12 +25,11 @@ contextBridge.exposeInMainWorld('clay', {
     ipcRenderer.invoke('clay:save-file', defaultName, content, sourcePath),
   // 从桌面拖文件进窗口:拖来的 File 对象本身不带磁盘路径(渲染进程沙箱化后
   // File.path 已经拿不到了),要用主进程这边的 webUtils 才能换出真实路径。
-  getPathForFile: (file) => {
+  getPathForFile: async (file) => {
     try {
       const filePath = webUtils.getPathForFile(file);
       // Drag-and-drop 的路径能力必须在主进程登记后,readPath 才会接受。
-      if (filePath) ipcRenderer.sendSync('clay:authorize-path-sync', filePath);
-      return filePath;
+      return filePath && await ipcRenderer.invoke('clay:authorize-path', filePath) ? filePath : '';
     } catch (err) {
       return '';
     }

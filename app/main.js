@@ -1,5 +1,6 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain, net, shell, screen } = require('electron');
 const { createUpdater, RELEASE_PAGE } = require('./updater');
+const { createSandboxFolders } = require('./sandbox-folders');
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -8,6 +9,13 @@ const crypto = require('crypto');
 /* 测试隔离口子:自动化验证必须指到临时目录,绝不允许碰用户的真实工作区。
  * (改 HOME 环境变量在 macOS 上骗不过 Electron —— userData 不走 HOME,吃过亏。) */
 if (process.env.CLAY_USERDATA) app.setPath('userData', process.env.CLAY_USERDATA);
+
+const isStoreBuild = process.mas === true;
+const sandboxFolders = isStoreBuild ? createSandboxFolders({
+  dataDirectory: () => app.getPath('userData'),
+  startAccess: (bookmark) => app.startAccessingSecurityScopedResource(bookmark),
+}) : null;
+if (sandboxFolders) app.once('will-quit', () => sandboxFolders.release());
 
 let win = null;
 let closeApproved = false;
@@ -27,7 +35,7 @@ const RENDERER_INDEX_URL = pathToFileURL(RENDERER_INDEX_PATH).href;
 const MAIN_MESSAGES = {
   'zh-CN': {
     about: '关于 Clay', hide: '隐藏 Clay', quit: '退出 Clay', file: '文件', open: '打开 HTML 文件…',
-    help: '帮助', exit: '退出',
+    help: '帮助', exit: '退出', privacyPolicy: '隐私政策…', thirdPartyNotices: '开源许可…',
     updateMenu: '更新', updateDownloading: '正在下载更新…',
     checkUpdates: '检查更新…', updateTitle: 'Clay 软件更新', updateAvailable: '发现新版本 {version}',
     updateDetail: '当前版本：{current}。下载并校验后，可退出 Clay 并打开安装包；未保存的编辑会先提示保存。再将新版拖入「应用程序」覆盖安装。',
@@ -44,6 +52,7 @@ const MAIN_MESSAGES = {
     copy: '复制', pasteEdit: '粘贴', selectAll: '全选', view: '视图', reload: '重新加载',
     fullscreen: '全屏', devtools: '开发者工具', window: '窗口', minimize: '最小化', close: '关闭窗口',
     htmlPage: 'HTML 页面', cancel: '取消', overwrite: '覆盖原文件', overwriteMessage: '这会覆盖你导入的原文件',
+    allowFolder: '允许访问文件夹', allowFolderMessage: '请选择「{folder}」，以便 Clay 读取页面资源和保存文件。',
     overwriteDetail: '原文件会被 Clay 导出的版本替换，无法撤销。', pdfFile: 'PDF 文件', invalidPath: '文件路径无效', invalidData: '数据格式错误',
     pdfTooTall: '页面高度超过单页 PDF 的 30000 像素上限，请缩短页面后重试',
     pdfTooWide: '页面宽度超过单页 PDF 的 4000 像素上限，请缩窄页面后重试',
@@ -52,7 +61,7 @@ const MAIN_MESSAGES = {
   },
   'en-US': {
     about: 'About Clay', hide: 'Hide Clay', quit: 'Quit Clay', file: 'File', open: 'Open HTML File…',
-    help: 'Help', exit: 'Exit',
+    help: 'Help', exit: 'Exit', privacyPolicy: 'Privacy Policy…', thirdPartyNotices: 'Open Source Licenses…',
     updateMenu: 'Update', updateDownloading: 'Downloading Update…',
     checkUpdates: 'Check for Updates…', updateTitle: 'Clay Software Update', updateAvailable: 'Clay {version} is available',
     updateDetail: 'Current version: {current}. After verification, you can quit Clay and open the installer. Clay will prompt you to save unsaved edits first. Drag the new app into Applications to replace it.',
@@ -69,6 +78,7 @@ const MAIN_MESSAGES = {
     pasteEdit: 'Paste', selectAll: 'Select All', view: 'View', reload: 'Reload', fullscreen: 'Toggle Full Screen',
     devtools: 'Developer Tools', window: 'Window', minimize: 'Minimize', close: 'Close Window',
     htmlPage: 'HTML Page', cancel: 'Cancel', overwrite: 'Overwrite Original', overwriteMessage: 'This will overwrite the imported source file',
+    allowFolder: 'Allow Folder Access', allowFolderMessage: 'Select “{folder}” so Clay can open page assets and save files there.',
     overwriteDetail: 'Clay will replace the original file with the exported version. This cannot be undone.',
     pdfFile: 'PDF File', invalidPath: 'Invalid file path', invalidData: 'Invalid data format',
     pdfTooTall: 'The page is taller than the 30000px single-page PDF limit. Shorten it and try again.',
@@ -158,7 +168,23 @@ function resolveHtmlPath(filePath, { mustExist = false } = {}) {
 
 const fileCapabilities = new Map();
 
+async function authorizeSandboxFolder(filePath) {
+  if (!sandboxFolders) return true;
+  if (typeof filePath !== 'string' || !path.isAbsolute(filePath) || filePath.includes('\0')) return false;
+  const directory = path.dirname(path.resolve(filePath));
+  return sandboxFolders.authorize(directory, (defaultPath) => dialog.showOpenDialog(win, {
+    title: mt('allowFolder'),
+    message: mt('allowFolderMessage').replace('{folder}', () => path.basename(defaultPath) || defaultPath),
+    buttonLabel: mt('allowFolder'),
+    defaultPath,
+    properties: ['openDirectory'],
+    securityScopedBookmarks: true,
+  }));
+}
+
 function grantFileCapability(filePath, { read = true, write = true, mustExist = false } = {}) {
+  if (sandboxFolders && (typeof filePath !== 'string' || !path.isAbsolute(filePath)
+    || !isHtmlFilePath(filePath) || !sandboxFolders.hasAccess(path.dirname(path.resolve(filePath))))) return null;
   const safePath = resolveHtmlPath(filePath, { mustExist });
   if (!safePath) return null;
   const old = fileCapabilities.get(safePath) || { read: false, write: false };
@@ -717,7 +743,9 @@ function buildMenu() {
       label: 'Clay',
       submenu: [
         { role: 'about', label: mt('about') },
-        { id: 'clay-check-updates', label: mt('checkUpdates'), click: () => { void showUpdates(); } },
+        ...(isStoreBuild ? [] : [{ id: 'clay-check-updates', label: mt('checkUpdates'), click: () => { void showUpdates(); } }]),
+        ...(isStoreBuild ? [{ id: 'clay-privacy-policy', label: mt('privacyPolicy'), click: openPrivacyPolicy }] : []),
+        { id: 'clay-third-party-notices', label: mt('thirdPartyNotices'), click: openThirdPartyNotices },
         { type: 'separator' },
         { role: 'hide', label: mt('hide') },
         { role: 'quit', label: mt('quit') },
@@ -800,13 +828,38 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+function openPrivacyPolicy() {
+  const policy = new BrowserWindow({
+    parent: win || undefined, width: 640, height: 560,
+    webPreferences: { javascript: false, contextIsolation: true, sandbox: true },
+  });
+  policy.webContents.setWindowOpenHandler(({ url }) => {
+    if (url === 'https://github.com/EasonYan7/clay/issues') void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  policy.webContents.on('will-navigate', (event) => event.preventDefault());
+  void policy.loadFile(path.join(__dirname, 'renderer', 'privacy.html'), {
+    hash: currentLocale === 'zh-CN' ? 'zh' : 'en',
+  });
+}
+
+function openThirdPartyNotices() {
+  const notices = new BrowserWindow({
+    parent: win || undefined, width: 720, height: 600,
+    webPreferences: { javascript: false, contextIsolation: true, sandbox: true },
+  });
+  notices.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  notices.webContents.on('will-navigate', (event) => event.preventDefault());
+  void notices.loadFile(path.join(__dirname, 'renderer', 'third-party-notices.txt'));
+}
+
 /* 另存为:sourcePath 是导入时的原文件。
  * 默认存到它旁边、改个名,并且真要覆盖原文件时必须二次确认 ——
  * 用户的原稿不能被 Clay 无声改掉。 */
 ipcMain.handle('clay:save-file', async (event, defaultName, content, sourcePath) => {
   if (!isTrustedMainFrameEvent(event) || typeof content !== 'string') return null;
   const safeSourcePath = sourcePath ? hasFileCapability(sourcePath, 'write') : null;
-  if (sourcePath && !safeSourcePath) return null;
+  if (sourcePath && !safeSourcePath && !isStoreBuild) return null;
   const safeDefaultName = sanitizeDefaultFileName(defaultName, 'page-clay.html');
   const startDir = safeSourcePath ? path.dirname(safeSourcePath) : app.getPath('documents');
   const { canceled, filePath } = await dialog.showSaveDialog(win, {
@@ -814,19 +867,20 @@ ipcMain.handle('clay:save-file', async (event, defaultName, content, sourcePath)
     defaultPath: path.join(startDir, safeDefaultName),
     filters: [{ name: mt('htmlPage'), extensions: ['html'] }],
   });
-  if (canceled || !filePath) return null;
+  if (canceled || !isHtmlFilePath(filePath) || !await authorizeSandboxFolder(filePath)) return null;
 
   const safeFilePath = resolveHtmlPath(filePath);
   if (!safeFilePath) return null;
 
-  if (safeSourcePath && safeFilePath === safeSourcePath) {
+  const originalPath = safeSourcePath || (isStoreBuild && sourcePath ? resolveHtmlPath(sourcePath) : null);
+  if (safeFilePath === originalPath) {
     const { response } = await dialog.showMessageBox(win, {
       type: 'warning',
       buttons: [mt('cancel'), mt('overwrite')],
       defaultId: 0,
       cancelId: 0,
       message: mt('overwriteMessage'),
-      detail: path.basename(safeSourcePath) + '\n\n' + mt('overwriteDetail'),
+      detail: path.basename(originalPath) + '\n\n' + mt('overwriteDetail'),
     });
     if (response !== 1) return null;
   }
@@ -924,6 +978,7 @@ ipcMain.handle('clay:export-pdf', async (event, defaultName, html, width, height
     || path.extname(filePath).toLowerCase() !== '.pdf') {
     return { ok: false, error: mt('invalidPath') };
   }
+  if (!await authorizeSandboxFolder(filePath)) return null;
 
   let shotWin = null;
   let wrapWin = null;
@@ -1150,11 +1205,11 @@ if (process.env.CLAY_TEST_CLOSE) {
   });
 }
 
-/* 拖拽文件的 File.path 只能由 preload 的 webUtils 解析;解析后同步登记一次能力,
+/* 拖拽文件的路径只能由 preload 的 webUtils 解析;解析后登记一次能力,
  * 随后的 readPath/writeFile 仍会经过 sender + frame + capability 三重校验。 */
-ipcMain.on('clay:authorize-path-sync', (event, filePath) => {
-  event.returnValue = isTrustedMainFrameEvent(event)
-    && !!grantFileCapability(filePath, { read: true, write: true, mustExist: true });
+ipcMain.handle('clay:authorize-path', async (event, filePath) => {
+  if (!isTrustedMainFrameEvent(event) || !isHtmlFilePath(filePath) || !await authorizeSandboxFolder(filePath)) return false;
+  return !!grantFileCapability(filePath, { read: true, write: true, mustExist: true });
 });
 
 /* 最近文件用:过滤出仍然存在的路径(删除/移动的会被剔除,主页据此不显示) */
@@ -1253,7 +1308,7 @@ ipcMain.handle('clay:open-file', async (event) => {
     filters: [{ name: mt('htmlPage'), extensions: ['html', 'htm'] }],
     properties: ['openFile'],
   });
-  if (canceled || !filePaths.length) return null;
+  if (canceled || !isHtmlFilePath(filePaths[0]) || !await authorizeSandboxFolder(filePaths[0])) return null;
   const safeFilePath = grantFileCapability(filePaths[0], { read: true, write: true, mustExist: true });
   if (!safeFilePath) return null;
   try {
@@ -1428,7 +1483,7 @@ app.whenReady().then(() => {
       iconPath: path.join(__dirname, 'build', 'icon.png'),
     });
   }
-  updater = createUpdater({
+  if (!isStoreBuild) updater = createUpdater({
     currentVersion: app.getVersion(), platform: process.platform, arch: process.arch,
     fetch: (url, options) => net.fetch(url, options),
     cacheDir: path.join(app.getPath('userData'), 'updates'),
@@ -1441,7 +1496,7 @@ app.whenReady().then(() => {
   buildMenu();
   createWindow();
   // Development and isolated regression runs never contact the release service automatically.
-  if (app.isPackaged && process.platform === 'darwin') {
+  if (updater && app.isPackaged && process.platform === 'darwin') {
     const checkInBackground = () => {
       if (!updateDialogBusy && !installOnClose && !closeRequestPending) void updater.check();
     };

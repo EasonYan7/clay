@@ -2271,7 +2271,8 @@
     // 并发跑会导致好几个确认框同时弹出、互相打架
     for (const f of files) {
       const version = navigationVersion;
-      const p = window.clay.getPathForFile(f);
+      const p = await window.clay.getPathForFile(f);
+      if (version !== navigationVersion) return false;
       if (!p) continue;
       let got;
       try { got = await window.clay.readPath(p); } catch (e) { got = null; }

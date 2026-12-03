@@ -1,0 +1,81 @@
+{
+  "version": "0.1.5",
+  "width": 2880,
+  "height": 1800,
+  "zh": [
+    {
+      "file": "zh/01.png",
+      "title": "AI 写的网页，打开直接改"
+    },
+    {
+      "file": "zh/02.png",
+      "title": "不用再跟 AI 反复对话"
+    },
+    {
+      "file": "zh/03.png",
+      "title": "打开 HTML 文件，或粘贴代码"
+    },
+    {
+      "file": "zh/04.png",
+      "title": "点哪改哪，所见即所得"
+    },
+    {
+      "file": "zh/05.png",
+      "title": "加一段、复制一张、拖动换顺序"
+    },
+    {
+      "file": "zh/06.png",
+      "title": "改好一个，同款一起更新"
+    },
+    {
+      "file": "zh/07.png",
+      "title": "架构图里的文字和颜色也能改"
+    },
+    {
+      "file": "zh/08.png",
+      "title": "电脑、平板、手机，切换就能看"
+    },
+    {
+      "file": "zh/09.png",
+      "title": "改完保存 HTML，或导出 PDF"
+    }
+  ],
+  "en": [
+    {
+      "file": "en/01.png",
+      "title": "Edit AI-made pages directly"
+    },
+    {
+      "file": "en/02.png",
+      "title": "Stop re-prompting AI for small fixes"
+    },
+    {
+      "file": "en/03.png",
+      "title": "Open an HTML file or paste code"
+    },
+    {
+      "file": "en/04.png",
+      "title": "Click anything to edit it"
+    },
+    {
+      "file": "en/05.png",
+      "title": "Add, duplicate, and reorder"
+    },
+    {
+      "file": "en/06.png",
+      "title": "Style one, apply to all matching"
+    },
+    {
+      "file": "en/07.png",
+      "title": "Edit text and colors in SVG diagrams"
+    },
+    {
+      "file": "en/08.png",
+      "title": "Check desktop, tablet, and phone"
+    },
+    {
+      "file": "en/09.png",
+      "title": "Save as HTML or export a PDF"
+    }
+  ]
+}

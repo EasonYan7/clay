@@ -12,7 +12,7 @@ permissions:
 jobs:
   build-and-release:
     name: Build DMGs and publish release
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 30
     outputs:
       version: ${{ steps.meta.outputs.version }}
