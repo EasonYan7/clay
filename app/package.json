@@ -1,7 +1,7 @@
 {
   "name": "clay",
   "productName": "Clay",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Turn AI-generated HTML into an editable visual canvas",
   "main": "main.js",
   "engines": {
@@ -20,9 +20,13 @@
     "test:main-process": "node tests/run-main-process.js",
     "test:production": "node tests/production-chain.e2e.js",
     "dist": "electron-builder --mac",
+    "dist:signed": "electron-builder --mac --config build/electron-builder.signed.cjs --publish never",
+    "dist:mas": "node build/build-mas.cjs mas",
+    "dist:mas-dev": "node build/build-mas.cjs mas-dev",
+    "dist:mas:unsigned": "node build/build-mas.cjs unsigned",
     "dist:win": "electron-builder --win --x64",
     "test:updater": "node tests/updater-regression-test.js",
-    "test:platform": "node --check renderer/i18n.js && node --check renderer/editor-runtime.js && node tests/platform-regression-test.js && node tests/editor-runtime-regression-test.js",
+    "test:platform": "node --check renderer/i18n.js && node --check renderer/editor-runtime.js && node tests/platform-regression-test.js && node tests/editor-runtime-regression-test.js && node tests/sandbox-folders-regression-test.js",
     "test:windows": "electron tests/windows-port.e2e.js",
     "test:windows-shell": "electron tests/windows-shell.e2e.js",
     "test:updates-ui": "electron tests/updater.e2e.js",
@@ -40,6 +44,7 @@
     },
     "files": [
       "main.js",
+      "sandbox-folders.js",
       "updater.js",
       "preload.js",
       "build/icon.png",

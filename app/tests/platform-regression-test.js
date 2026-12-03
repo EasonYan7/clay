@@ -11,12 +11,15 @@ const i18nSource = fs.readFileSync(path.join(appDir, 'renderer', 'i18n.js'), 'ut
 const rendererSource = fs.readFileSync(path.join(appDir, 'renderer', 'app.js'), 'utf8');
 const fileDirSource = rendererSource.slice(rendererSource.indexOf('  function fileDirHref('), rendererSource.indexOf('  function applyCanvasBase('));
 
-function inspectMain(platform, preferences, workArea = { width: 1920, height: 1040 }) {
+function inspectMain(platform, preferences, workArea = { width: 1920, height: 1040 }, store = false) {
   let options;
   let menu;
+  let whenReady;
+  const windowOptions = [];
   class BrowserWindow {
     constructor(value) {
       options = value;
+      windowOptions.push(value);
       this.webContents = { setWindowOpenHandler() {}, on() {} };
     }
     loadFile() {}
@@ -24,7 +27,10 @@ function inspectMain(platform, preferences, workArea = { width: 1920, height: 10
     once() {}
   }
   const electron = {
-    app: { getPath: () => os.tmpdir(), whenReady: () => ({ then() {} }), on() {} },
+    app: {
+      getPath: () => os.tmpdir(), getLocale: () => 'en-US', isPackaged: store,
+      whenReady: () => ({ then(callback) { whenReady = callback; } }), on() {}, once() {},
+    },
     BrowserWindow,
     Menu: { buildFromTemplate: (value) => value, setApplicationMenu: (value) => { menu = value; } },
     ipcMain: { handle() {}, on() {} },
@@ -33,7 +39,10 @@ function inspectMain(platform, preferences, workArea = { width: 1920, height: 10
   const context = {
     require: (name) => {
       if (name === 'electron') return electron;
-      if (name === './updater') return require('../updater');
+      if (name === './updater') return store
+        ? { createUpdater: () => { throw new Error('Store builds must not create a DMG updater'); } }
+        : require('../updater');
+      if (name === './sandbox-folders') return require('../sandbox-folders');
       if (name === 'fs' && preferences !== undefined) return {
         ...fs,
         readFileSync: (filePath, ...args) => path.basename(filePath) === 'window-state.json'
@@ -42,12 +51,13 @@ function inspectMain(platform, preferences, workArea = { width: 1920, height: 10
       };
       return require(name);
     },
-    process: { platform, env: {} },
+    process: { platform, mas: store, env: {} },
     __dirname: appDir,
     module: { exports: {} },
   };
-  vm.runInNewContext(mainSource + '\ncurrentLocale = "en-US"; buildMenu(); createWindow();', context);
-  return { options, menu };
+  vm.runInNewContext(mainSource + (store ? '' : '\ncurrentLocale = "en-US"; buildMenu(); createWindow();'), context);
+  if (store) whenReady();
+  return { options, menu, windowOptions };
 }
 
 function translations(platform, locale) {
@@ -63,6 +73,42 @@ function translations(platform, locale) {
 
 function fileDir(platform, sourcePath) {
   return vm.runInNewContext(fileDirSource + '\nfileDirHref(sourcePath)', { isWindows: platform === 'win32', sourcePath });
+}
+
+async function checkStoreSaveAsWithoutExistingCapability() {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'clay-store-save-test-'));
+  const original = path.join(directory, 'original.html');
+  fs.writeFileSync(original, 'original');
+  const handlers = new Map();
+  let overwriteResponse = 0;
+  let warning;
+  const electron = {
+    app: { getPath: () => directory, on() {}, once() {}, whenReady: () => ({ then() {} }) },
+    ipcMain: { handle: (name, callback) => handlers.set(name, callback), on() {} },
+    dialog: {
+      showSaveDialog: async () => ({ filePath: original, canceled: false }),
+      showMessageBox: async (_win, options) => { warning = options; return { response: overwriteResponse }; },
+    },
+  };
+  const context = {
+    require: (name) => name === 'electron' ? electron : name === './sandbox-folders'
+      ? require('../sandbox-folders') : name === './updater' ? require('../updater') : require(name),
+    process: { platform: 'darwin', mas: true, env: {}, pid: process.pid },
+    __dirname: appDir,
+    module: { exports: {} },
+  };
+  vm.runInNewContext(mainSource + '\nisTrustedMainFrameEvent = () => true; authorizeSandboxFolder = async () => true;', context);
+  const save = handlers.get('clay:save-file');
+  try {
+    assert.strictEqual(await save({}, 'copy.html', 'replacement', original), null);
+    assert(warning.detail.startsWith('original.html'), 'overwrite warning must identify the original file');
+    assert.strictEqual(fs.readFileSync(original, 'utf8'), 'original', 'cancel must preserve the source');
+    overwriteResponse = 1;
+    assert.strictEqual(await save({}, 'copy.html', 'replacement', original), fs.realpathSync(original));
+    assert.strictEqual(fs.readFileSync(original, 'utf8'), 'replacement');
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 async function run() {
@@ -96,6 +142,17 @@ async function run() {
   assert(mac.menu[0].submenu.some((item) => item.role === 'hide'));
   assert.strictEqual(mac.menu[0].submenu[0].role, 'about');
   assert(mac.menu[0].submenu.some((item) => item.id === 'clay-check-updates'));
+  const store = inspectMain('darwin', undefined, undefined, true);
+  assert(!store.menu[0].submenu.some((item) => item.id === 'clay-check-updates'));
+  assert(store.menu[0].submenu.some((item) => item.id === 'clay-privacy-policy'));
+  assert(store.menu[0].submenu.some((item) => item.id === 'clay-third-party-notices'));
+  for (const id of ['clay-privacy-policy', 'clay-third-party-notices']) {
+    store.menu[0].submenu.find((item) => item.id === id).click();
+    const infoWindow = store.windowOptions.at(-1);
+    assert(!infoWindow.modal, `${id} must not open as a non-dismissable modal sheet`);
+    assert.strictEqual(infoWindow.webPreferences.javascript, false);
+  }
+  await checkStoreSaveAsWithoutExistingCapability();
   assert(!windows.menu.some((item) => item.submenu.some((child) => child.role === 'hide')));
   assert(windows.menu[0].submenu.some((item) => item.role === 'quit' && item.label === 'Exit'));
   assert(windows.menu[0].submenu.some((item) => item.role === 'close'));
