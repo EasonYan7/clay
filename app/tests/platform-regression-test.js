@@ -104,7 +104,7 @@ async function checkStoreSaveAsWithoutExistingCapability() {
     assert(warning.detail.startsWith('original.html'), 'overwrite warning must identify the original file');
     assert.strictEqual(fs.readFileSync(original, 'utf8'), 'original', 'cancel must preserve the source');
     overwriteResponse = 1;
-    assert.strictEqual(await save({}, 'copy.html', 'replacement', original), fs.realpathSync(original));
+    assert.strictEqual(await save({}, 'copy.html', 'replacement', original), fs.realpathSync.native(original));
     assert.strictEqual(fs.readFileSync(original, 'utf8'), 'replacement');
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
