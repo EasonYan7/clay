@@ -789,3 +789,24 @@ body.light .empty-card h1 em::after {
 .gjs-com-badge, .gjs-placeholder { border-color: var(--accent); }
 .gjs-placeholder.horizontal { border-color: transparent var(--accent); }
 .gjs-highlighter, .gjs-highlighter-sel { outline-color: var(--accent) !important; }
+
+/* 运行模式：顶部运行条 + 下方由主进程覆盖的原生沙盒视图 */
+.btn-run { height: 28px; padding: 0 10px; gap: 5px; margin-left: 4px; }
+.btn-run.on { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+#run-bar {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 5;
+  display: flex; align-items: center; gap: 4px;
+  height: 40px; padding: 0 10px;
+  background: var(--surface); border-bottom: 1px solid var(--border);
+}
+#run-bar[hidden] { display: none; }
+#run-bar .icon-btn:disabled { opacity: .35; cursor: default; background: none; }
+#run-address {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px;
+  height: 26px; margin: 0 6px; padding: 0 10px;
+  border-radius: var(--radius-sm); background: var(--surface-2);
+  font-size: 12px; color: var(--text-2);
+}
+#run-path { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); color: var(--text); }
+#run-note { flex-shrink: 0; margin-left: auto; color: var(--text-3); }
+#canvas-wrap.running #canvas { visibility: hidden; }

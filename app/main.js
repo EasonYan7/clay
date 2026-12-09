@@ -1,6 +1,7 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, net, shell, screen } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, net, shell, screen, protocol, session, WebContentsView } = require('electron');
 const { createUpdater, RELEASE_PAGE } = require('./updater');
 const { createSandboxFolders } = require('./sandbox-folders');
+const { RUN_SCHEME, createRunController } = require('./run-view');
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -16,6 +17,13 @@ const sandboxFolders = isStoreBuild ? createSandboxFolders({
   startAccess: (bookmark) => app.startAccessingSecurityScopedResource(bookmark),
 }) : null;
 if (sandboxFolders) app.once('will-quit', () => sandboxFolders.release());
+
+// 运行模式的页面经自定义协议提供。standard 让相对路径/子页面按普通网站解析，
+// secure + supportFetchAPI 让页面里的 fetch('data.json') 照常工作。只能在 ready 前注册一次。
+protocol.registerSchemesAsPrivileged([{
+  scheme: RUN_SCHEME,
+  privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
+}]);
 
 let win = null;
 let closeApproved = false;
@@ -58,6 +66,8 @@ const MAIN_MESSAGES = {
     pdfTooWide: '页面宽度超过单页 PDF 的 4000 像素上限，请缩窄页面后重试',
     pdfSurfaceTooLarge: '页面在屏幕缩放后的实际渲染表面超过安全上限（60000000 像素），请缩小页面后重试',
     pdfReadyTimeout: '等待页面字体或图片加载超时', pdfSnapshotFailed: 'PDF 页面渲染失败',
+    runExternalMessage: '要在浏览器中打开这个链接吗？', runExternalDetail: '运行中的页面想打开外部地址：\n{url}',
+    runExternalOpen: '在浏览器中打开',
   },
   'en-US': {
     about: 'About Clay', hide: 'Hide Clay', quit: 'Quit Clay', file: 'File', open: 'Open HTML File…',
@@ -85,6 +95,8 @@ const MAIN_MESSAGES = {
     pdfTooWide: 'The page is wider than the 4000px single-page PDF limit. Narrow it and try again.',
     pdfSurfaceTooLarge: 'The device-scaled PDF rendering surface exceeds the safe 60000000-pixel limit. Reduce the page and try again.',
     pdfReadyTimeout: 'Timed out while waiting for page fonts or images', pdfSnapshotFailed: 'PDF page rendering failed',
+    runExternalMessage: 'Open this link in your browser?', runExternalDetail: 'The running page wants to open an external address:\n{url}',
+    runExternalOpen: 'Open in Browser',
   },
 };
 
@@ -639,6 +651,10 @@ function createWindow() {
     // are handled by the renderer's sanitization/isolation boundary.
     if (isMainFrame !== false) navigationEvent.preventDefault();
   });
+  // 渲染层重载(切换语言、菜单“重新加载”)时，覆盖在画布上的运行视图必须一并撤掉。
+  win.webContents.on('did-start-navigation', (details) => {
+    if (details && details.isMainFrame && !details.isSameDocument && runController) runController.stop();
+  });
   win.loadFile(RENDERER_INDEX_PATH);
   win.on('close', (event) => {
     saveWindowsWindowState();
@@ -654,6 +670,7 @@ function createWindow() {
   });
   win.on('closed', () => {
     clearTimeout(windowPreferencesTimer);
+    if (runController) runController.stop();
     stopSourceWatch();
     closeRequestPending = false;
     installOnClose = false;
@@ -1144,6 +1161,80 @@ ipcMain.handle('clay:export-pdf', async (event, defaultName, html, width, height
     if (tmpPdf) { try { fs.unlinkSync(tmpPdf); } catch (e) { /* 已 rename 或清理失败 */ } }
   }
 });
+
+/* ── 运行模式 ──────────────────────────────
+ * 运行视图的 WebContents 不挂 preload，它发来的 IPC 也过不了 isTrustedMainFrameEvent。
+ * 渲染层只能传入导出的 HTML、已授权的源文件路径(决定可读目录)和视图位置。 */
+let runController = null;
+function getRunController() {
+  if (runController) return runController;
+  runController = createRunController({
+    session, WebContentsView, shell,
+    getWindow: () => win,
+    confirmExternal: async (url) => {
+      if (!win || win.isDestroyed()) return false;
+      const shown = url.length > 300 ? url.slice(0, 300) + '…' : url;
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'question', noLink: true,
+        message: mt('runExternalMessage'),
+        detail: mt('runExternalDetail').replace('{url}', () => shown),
+        buttons: [mt('runExternalOpen'), mt('cancel')], defaultId: 0, cancelId: 1,
+      });
+      return response === 0;
+    },
+    onState: (state) => {
+      if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('clay:run-state', state);
+    },
+  });
+  return runController;
+}
+
+function scaleRunBounds(rect) {
+  if (!rect || typeof rect !== 'object' || !win || win.isDestroyed()) return null;
+  const zoom = win.webContents.getZoomFactor() || 1;
+  const v = (n) => (Number.isFinite(n) ? n * zoom : NaN);
+  return { x: v(rect.x), y: v(rect.y), width: v(rect.width), height: v(rect.height) };
+}
+
+ipcMain.handle('clay:run-start', (event, html, sourcePath, bounds) => {
+  if (!isTrustedMainFrameEvent(event) || typeof html !== 'string') return { ok: false };
+  // 只有 Clay 已授予读取能力的源文件，才把它所在目录开放给运行视图；
+  // 路径不合法时退化为“只运行这一页”,而不是拒绝运行。
+  const safeSourcePath = typeof sourcePath === 'string' && sourcePath ? hasFileCapability(sourcePath, 'read') : null;
+  return getRunController().start({ html, sourcePath: safeSourcePath || '', bounds: scaleRunBounds(bounds) });
+});
+
+ipcMain.handle('clay:run-reload', (event, html) => {
+  if (!isTrustedMainFrameEvent(event)) return { ok: false };
+  return runController ? runController.reload(html) : { ok: false };
+});
+
+ipcMain.on('clay:run-bounds', (event, bounds) => {
+  if (!isTrustedMainFrameEvent(event) || !runController) return;
+  const scaled = scaleRunBounds(bounds);
+  if (scaled) runController.setBounds(scaled);
+});
+
+ipcMain.on('clay:run-navigate', (event, action) => {
+  if (!isTrustedMainFrameEvent(event) || !runController) return;
+  if (['back', 'forward', 'home'].includes(action)) runController.navigate(action);
+});
+
+ipcMain.on('clay:run-stop', (event) => {
+  if (!isTrustedMainFrameEvent(event) || !runController) return;
+  runController.stop();
+});
+
+if (process.env.CLAY_TEST_RUN) {
+  // 测试接缝：只在显式环境变量下暴露，在运行视图里执行脚本以验证隔离边界。
+  ipcMain.handle('clay:test-run-eval', async (event, code) => {
+    if (!isTrustedMainFrameEvent(event) || !runController || typeof code !== 'string') return { ok: false };
+    const wc = runController.getWebContents();
+    if (!wc || wc.isDestroyed()) return { ok: false };
+    try { return { ok: true, value: await wc.executeJavaScript(code, true) }; }
+    catch (err) { return { ok: false, error: String(err && err.message || err) }; }
+  });
+}
 
 ipcMain.handle('clay:confirm', async (event, opts) => {
   if (!isTrustedMainFrameEvent(event) || !opts || !Array.isArray(opts.buttons)) return 0;
