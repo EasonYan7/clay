@@ -841,6 +841,7 @@
     'tlb-clone': t('toolbarTip.clone'),
     'clay:add-empty': t('toolbarTip.add'),
     'tlb-delete': t('toolbarTip.delete'),
+    'clay:ai-edit': t('toolbarTip.ai'),
   };
 
   function tipForToolbarItem(el) {
@@ -914,6 +915,7 @@
     enableDirectDrag(ed);
     enableImageReplace(ed);
     enableAddEmpty(ed);
+    enableAiEdit(ed);
     enableCanvasFileDrop(ed);
   }
 
@@ -959,6 +961,248 @@
       comp.set('toolbar', tb.slice());   // 换新数组引用,触发工具栏重渲染
     });
   }
+
+  /* ── AI 修改 ─────────────────────────────
+   * 选中元素 → 工具栏 ✨ → 描述修改 → 本地 agent 返回 JSON 补丁 → 一次撤销即可还原。
+   * agent 列表只在启动时探测一次;商店版 / 未装任何 agent 时不显示按钮。 */
+  const AI_AGENT_KEY = 'clay.aiAgent';
+  const aiState = { agents: null, loading: null, requestId: '', pop: null, comp: null };
+  const aiHistoryLabels = new WeakMap();   // 撤销动作对象 -> 历史面板标签
+
+  function loadAiAgents() {
+    if (aiState.loading) return aiState.loading;
+    if (!(window.clay && window.clay.aiAgents)) {
+      aiState.agents = [];
+      aiState.loading = Promise.resolve([]);
+      return aiState.loading;
+    }
+    aiState.loading = window.clay.aiAgents().then((res) => {
+      aiState.agents = res && res.supported ? (res.agents || []) : [];
+      aiState.supported = !!(res && res.supported);
+      return aiState.agents;
+    }).catch(() => { aiState.agents = []; return []; });
+    return aiState.loading;
+  }
+
+  function aiAgentsAvailable() {
+    return (aiState.agents || []).filter((a) => a.available);
+  }
+
+  /* getGroupedStack() 每次都生成新的普通对象,只能按 index 回查栈里的 Backbone 模型。 */
+  function aiHistoryLabel(actions) {
+    if (!editor) return '';
+    const stack = editor.UndoManager.getStack();
+    for (let i = actions.length - 1; i >= 0; i--) {
+      const a = actions[i];
+      const model = a && typeof a.index === 'number' ? stack.at(a.index) : null;
+      const label = model && aiHistoryLabels.get(model);
+      if (label) return label;
+    }
+    return '';
+  }
+
+  function enableAiEdit(ed) {
+    ed.Commands.add('clay:ai-edit', {
+      run(editor) {
+        const sel = editor.getSelected();
+        if (sel) openAiPopover(editor, sel);
+      },
+    });
+    const addButton = (comp) => {
+      if (!comp || comp === ed.getWrapper()) return;
+      if (window.ClaySvgEditor.isEditable(comp)) return;
+      if (!aiState.supported) return;   // 商店版 / Windows:不加按钮
+      const tb = comp.get('toolbar');
+      if (!tb || !tb.length) return;
+      if (tb.some((x) => x.command === 'clay:ai-edit')) return;
+      const i = tb.findIndex((x) => x.command === 'tlb-delete');
+      tb.splice(i > -1 ? i : tb.length, 0, { label: window.icon('sparkle', 16), command: 'clay:ai-edit' });
+      comp.set('toolbar', tb.slice());
+    };
+    ed.on('component:selected', addButton);
+    // 探测是异步的(要问一次登录 shell):探测完成时已选中的元素补上按钮
+    loadAiAgents().then(() => addButton(ed.getSelected()));
+    ed.on('component:deselected', () => { if (!aiState.requestId) closeAiPopover(); });
+  }
+
+  function ensureAiPopover() {
+    if (aiState.pop) return aiState.pop;
+    const pop = document.createElement('div');
+    pop.id = 'ai-pop';
+    pop.hidden = true;
+    pop.innerHTML =
+      '<div class="ai-head">' + window.icon('sparkle', 14) + '<span class="ai-title"></span>' +
+        '<select class="ai-agent"></select>' +
+        '<button class="ai-x" type="button">' + window.icon('close', 12) + '</button></div>' +
+      '<textarea class="ai-input" rows="3"></textarea>' +
+      '<div class="ai-msg" hidden></div>' +
+      '<div class="ai-foot"><span class="ai-hint"></span>' +
+        '<button class="ai-cancel" type="button" hidden></button>' +
+        '<button class="ai-go" type="button"></button></div>';
+    document.body.appendChild(pop);
+    pop.querySelector('.ai-title').textContent = t('toolbarTip.ai');
+    pop.querySelector('.ai-agent').title = t('ai.agent');
+    pop.querySelector('.ai-input').placeholder = t('ai.placeholder');
+    pop.querySelector('.ai-hint').textContent = t('ai.hint');
+    pop.querySelector('.ai-go').textContent = t('ai.submit');
+    pop.querySelector('.ai-cancel').textContent = t('ai.cancel');
+    pop.querySelector('.ai-x').title = t('ai.close');
+    pop.querySelector('.ai-x').onclick = () => { cancelAiRun(); closeAiPopover(); };
+    pop.querySelector('.ai-cancel').onclick = () => cancelAiRun();
+    pop.querySelector('.ai-go').onclick = () => submitAiEdit();
+    pop.querySelector('.ai-agent').onchange = (e) => {
+      try { localStorage.setItem(AI_AGENT_KEY, e.target.value); } catch (err) { /* 无痕环境 */ }
+    };
+    pop.addEventListener('keydown', (e) => {
+      e.stopPropagation();   // 不让 Delete/⌘Z 等快捷键落到画布上
+      if (e.key === 'Escape') { cancelAiRun(); closeAiPopover(); }
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submitAiEdit(); }
+    });
+    aiState.pop = pop;
+    return pop;
+  }
+
+  function positionAiPopover() {
+    const pop = aiState.pop;
+    if (!pop || pop.hidden) return;
+    const bar = document.querySelector('.gjs-toolbar');
+    const frame = document.querySelector('.gjs-frame');
+    const anchor = (bar && bar.offsetParent !== null ? bar : frame).getBoundingClientRect();
+    const w = pop.offsetWidth;
+    const h = pop.offsetHeight;
+    const vw = document.documentElement.clientWidth;
+    const vh = document.documentElement.clientHeight;
+    let top = anchor.bottom + 8;
+    if (top + h > vh - 8) top = Math.max(8, anchor.top - h - 8);
+    const left = Math.max(8, Math.min(anchor.right - w, vw - w - 8));
+    pop.style.top = top + 'px';
+    pop.style.left = left + 'px';
+  }
+
+  async function openAiPopover(ed, comp) {
+    const pop = ensureAiPopover();
+    aiState.comp = comp;
+    await loadAiAgents();
+    const agents = aiAgentsAvailable();
+    const select = pop.querySelector('.ai-agent');
+    select.innerHTML = '';
+    agents.forEach((a) => {
+      const o = document.createElement('option');
+      o.value = a.id;
+      o.textContent = a.label;
+      select.appendChild(o);
+    });
+    let saved = '';
+    try { saved = localStorage.getItem(AI_AGENT_KEY) || ''; } catch (e) { /* ignore */ }
+    if (agents.some((a) => a.id === saved)) select.value = saved;
+    select.hidden = agents.length < 1;
+    pop.querySelector('.ai-input').disabled = !agents.length;
+    pop.querySelector('.ai-go').disabled = !agents.length;
+    setAiMessage(agents.length ? '' : t('ai.noAgents'), !agents.length);
+    setAiBusy(false);
+    pop.hidden = false;
+    positionAiPopover();
+    if (agents.length) pop.querySelector('.ai-input').focus();
+  }
+
+  function closeAiPopover() {
+    if (aiState.pop) aiState.pop.hidden = true;
+    aiState.comp = null;
+  }
+
+  function setAiMessage(text, isError) {
+    const msg = aiState.pop && aiState.pop.querySelector('.ai-msg');
+    if (!msg) return;
+    msg.textContent = text || '';
+    msg.hidden = !text;
+    msg.classList.toggle('error', !!isError);
+    positionAiPopover();
+  }
+
+  function setAiBusy(busy, agentLabel) {
+    const pop = aiState.pop;
+    if (!pop) return;
+    pop.classList.toggle('busy', !!busy);
+    pop.querySelector('.ai-input').readOnly = !!busy;
+    pop.querySelector('.ai-agent').disabled = !!busy;
+    pop.querySelector('.ai-go').hidden = !!busy;
+    pop.querySelector('.ai-cancel').hidden = !busy;
+    if (busy) setAiMessage(t('ai.running', { agent: agentLabel }), false);
+  }
+
+  function cancelAiRun() {
+    const id = aiState.requestId;
+    if (!id) return;
+    aiState.requestId = '';
+    if (window.clay && window.clay.aiCancel) window.clay.aiCancel(id).catch(() => {});
+    setAiBusy(false);
+    setAiMessage('', false);
+  }
+
+  async function submitAiEdit() {
+    const pop = aiState.pop;
+    const ed = editor;
+    const comp = aiState.comp;
+    if (!pop || !ed || aiState.requestId) return;
+    const instruction = pop.querySelector('.ai-input').value.trim();
+    if (!instruction) return;
+    if (!comp || !comp.getEl || !comp.getEl()) { setAiMessage(t('ai.err.no-element'), true); return; }
+    const agentId = pop.querySelector('.ai-agent').value;
+    const agent = (aiState.agents || []).find((a) => a.id === agentId);
+    const agentLabel = agent ? agent.label : agentId;
+    const ctx = window.ClayAiEdit.buildContext(ed, comp);
+    if (!ctx) { setAiMessage(t('ai.err.no-element'), true); return; }
+    const prompt = window.ClayAiEdit.buildPrompt(ctx, instruction, window.ClayI18n.getLocale());
+    const requestId = 'ai-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    const docId = activeDocId;
+    aiState.requestId = requestId;
+    setAiBusy(true, agentLabel);
+    let res;
+    try { res = await window.clay.aiRun(agentId, prompt, requestId); }
+    catch (err) { res = { ok: false, error: 'generic', detail: String(err && err.message || err) }; }
+    if (aiState.requestId !== requestId) return;   // 已取消或被新请求替换
+    aiState.requestId = '';
+    setAiBusy(false);
+    // 等待期间切了页面、换了编辑器或元素已被删:不再落到别处
+    if (ed !== editor || docId !== activeDocId || !comp.getEl || !comp.getEl() || !comp.parent()) {
+      setAiMessage(t('ai.err.no-element'), true);
+      return;
+    }
+    if (!res || !res.ok) {
+      const code = res && res.error;
+      if (code === 'cancelled') return;
+      const key = 'ai.err.' + code;
+      const known = ['not-installed', 'timeout', 'bad-output', 'agent-failed', 'prompt-too-large'].indexOf(code) > -1;
+      let text = known ? t(key, { agent: agentLabel }) : t('ai.err.generic', { error: (res && (res.detail || res.error)) || '' });
+      if (res && res.detail && known) text += '\n' + res.detail;
+      setAiMessage(text, true);
+      return;
+    }
+    const patch = window.ClayAiEdit.normalizePatch(res.patch);
+    if (!patch) { setAiMessage(t('ai.err.bad-output', { agent: agentLabel }), true); return; }
+    const um = ed.UndoManager;
+    const before = um.getStack().length;
+    let target = comp;
+    try {
+      target = window.ClayAiEdit.applyPatch(ed, comp, patch, (html) => window.ClayImporter.sanitizeCanvasMarkup(html));
+    } catch (err) {
+      setAiMessage(t('ai.err.generic', { error: String(err && err.message || err) }), true);
+      return;
+    }
+    const stack = um.getStack();
+    const label = patch.summary
+      ? t('ai.historyLabel', { summary: patch.summary })
+      : t('ai.historyFallback', { element: compName(target) });
+    for (let i = before; i < stack.length; i++) aiHistoryLabels.set(stack.at(i), label);
+    if (target && target !== comp) ed.select(target);
+    if (activeDocId) healCanvas(ed, activeDocId);
+    scheduleComputed();
+    scheduleEditReconcile();
+    closeAiPopover();
+    toast(t('ai.done', { summary: patch.summary || compName(target) }));
+  }
+
+  window.addEventListener('resize', positionAiPopover);
 
   // 给占位文案起个贴切的词
   function baseTextName(tag) {
@@ -2940,6 +3184,8 @@
    * (实测形态,不是 Backbone 模型)。一次样式修改会顺带产生选择器模型的
    * 增删噪音,所以先认"规则 change",再看组件级的增删。 */
   function describeGroup(actions) {
+    const aiLabel = aiHistoryLabel(actions);
+    if (aiLabel) return aiLabel;
     // 1) 样式 / 属性修改
     for (let i = 0; i < actions.length; i++) {
       const a = actions[i];

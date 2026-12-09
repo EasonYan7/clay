@@ -1,6 +1,7 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain, net, shell, screen } = require('electron');
 const { createUpdater, RELEASE_PAGE } = require('./updater');
 const { createSandboxFolders } = require('./sandbox-folders');
+const { createAiAgents } = require('./ai-agents');
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -16,6 +17,8 @@ const sandboxFolders = isStoreBuild ? createSandboxFolders({
   startAccess: (bookmark) => app.startAccessingSecurityScopedResource(bookmark),
 }) : null;
 if (sandboxFolders) app.once('will-quit', () => sandboxFolders.release());
+const aiAgents = createAiAgents({ isStoreBuild });
+app.once('will-quit', () => aiAgents.cancelAll());
 
 let win = null;
 let closeApproved = false;
@@ -1424,6 +1427,23 @@ ipcMain.handle('clay:load-workspace', async (event) => {
   } catch (err) {
     return { status: 'corrupt', json: null };
   }
+});
+
+/* 本地 AI agent:只给主窗口主 frame 用。商店版 / Windows 下 detect 返回 supported:false。 */
+ipcMain.handle('clay:ai-agents', async (event) => {
+  if (!isTrustedMainFrameEvent(event)) return { supported: false, agents: [] };
+  return aiAgents.detect();
+});
+
+ipcMain.handle('clay:ai-run', async (event, agentId, prompt, requestId) => {
+  if (!isTrustedMainFrameEvent(event)) return { ok: false, error: 'forbidden' };
+  if (typeof agentId !== 'string' || typeof prompt !== 'string') return { ok: false, error: 'bad-request' };
+  return aiAgents.run(agentId, prompt, typeof requestId === 'string' ? requestId : '');
+});
+
+ipcMain.handle('clay:ai-cancel', async (event, requestId) => {
+  if (!isTrustedMainFrameEvent(event) || typeof requestId !== 'string') return false;
+  return aiAgents.cancel(requestId);
 });
 
 ipcMain.on('clay:window-theme', (event, theme) => {
