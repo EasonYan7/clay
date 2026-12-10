@@ -86,7 +86,8 @@ jobs:
           npm run test:renderer-state --prefix app &&
           npm run test:undo-canvas --prefix app &&
           npm run test:svg --prefix app &&
-          npm run test:run-mode --prefix app'
+          npm run test:run-mode --prefix app &&
+          npm run test:ai-edit --prefix app'
 
   electron-windows:
     name: Electron E2E (Windows, experimental)

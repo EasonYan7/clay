@@ -45,6 +45,7 @@ function inspectMain(platform, preferences, workArea = { width: 1920, height: 10
         : require('../updater');
       if (name === './sandbox-folders') return require('../sandbox-folders');
       if (name === './run-view') return require('../run-view');
+      if (name === './ai-agents') return require('../ai-agents');
       if (name === 'fs' && preferences !== undefined) return {
         ...fs,
         readFileSync: (filePath, ...args) => path.basename(filePath) === 'window-state.json'
@@ -94,7 +95,7 @@ async function checkStoreSaveAsWithoutExistingCapability() {
     },
   };
   const context = {
-    require: (name) => name === 'electron' ? electron : name === './sandbox-folders'
+    require: (name) => name === 'electron' ? electron : name === './ai-agents' ? require('../ai-agents') : name === './sandbox-folders'
       ? require('../sandbox-folders') : name === './updater' ? require('../updater')
         : name === './run-view' ? require('../run-view') : require(name),
     process: { platform: 'darwin', mas: true, env: {}, pid: process.pid },
