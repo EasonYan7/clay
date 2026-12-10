@@ -133,6 +133,7 @@ async function checkStoreFolderAccessFlow() {
       startAccessingSecurityScopedResource: () => () => {},
     },
     ipcMain: { handle: (name, callback) => handlers.set(name, callback), on() {} },
+    protocol: { registerSchemesAsPrivileged() {} },
     dialog: {
       showOpenDialog: async (_win, options) => {
         calls.push(['open', options.properties[0], options.message || '']);
@@ -145,8 +146,8 @@ async function checkStoreFolderAccessFlow() {
     },
   };
   const context = {
-    require: (name) => name === 'electron' ? electron : name === './sandbox-folders'
-      ? require('../sandbox-folders') : name === './updater' ? require('../updater') : require(name),
+    require: (name) => name === 'electron' ? electron
+      : name.startsWith('./') ? require(path.join(appDir, name)) : require(name),
     process: { platform: 'darwin', mas: true, env: {}, pid: process.pid },
     __dirname: appDir,
     module: { exports: {} },
