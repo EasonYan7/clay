@@ -47,9 +47,13 @@ async function main() {
   if (process.platform === 'win32') {
     const agents = createAiAgents({});
     const d = await agents.detect();
-    assert.strictEqual(d.supported, false);
-    assert.deepStrictEqual(d.agents, []);
-    console.log('ai-agents: parsing ok (process tests skipped on Windows)');
+    // Windows:本地 CLI 不可用,只剩 API 直连
+    assert.strictEqual(d.supported, true);
+    assert.strictEqual(d.cliSupported, false);
+    assert.deepStrictEqual(d.agents.map((a) => a.id), API_PROVIDERS.map((p) => p.id));
+    assert.strictEqual((await agents.run('claude', 'x')).error, 'unsupported');
+    await apiChecks(fs.mkdtempSync(path.join(os.tmpdir(), 'clay-ai-win-')));
+    console.log('ai-agents: parsing + API ok (CLI process tests skipped on Windows)');
     return;
   }
 
