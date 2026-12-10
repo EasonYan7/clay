@@ -4,6 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const http = require('http');
 const { app, BrowserWindow } = require('electron');
 
 const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clay-ai-edit-test-'));
@@ -258,6 +259,69 @@ app.whenReady().then(async () => {
     const bad = await js(`window.clay.aiSettings({ paths: { claude: '/bin/sh' } })`);
     assert.deepStrictEqual(bad.rejected, ['claude'], 'non-claude executable rejected');
     assert.strictEqual(bad.settings.paths.claude, undefined);
+
+    // DeepSeek(API 直连):设置里填 Key → 只显示末四位、落盘不含明文 → 测试连接 → 弹层选它改元素
+    const apiSeen = [];
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        const json = JSON.parse(body);
+        apiSeen.push({ auth: req.headers.authorization, json });
+        const user = json.messages[json.messages.length - 1].content;
+        const patch = /Connectivity check/.test(user) ? { summary: 'ok', edits: [] }
+          : { summary: '字号 44', edits: [{ element: 1, html: null, styles: [{ selector: '@self', declarations: [{ property: 'font-size', value: '44px' }] }], insertBefore: null, insertAfter: null }] };
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(patch) }, finish_reason: 'stop' }] }));
+      });
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    process.env.CLAY_AI_API_BASE = 'http://127.0.0.1:' + server.address().port;
+    const dsRow = () => js(`(() => {
+      const r = document.querySelector('#settings-ai .set-agent[data-agent="deepseek"]');
+      return r && { status: r.querySelector('.set-status').className.replace('set-status ', ''), hint: r.querySelector('.set-ver').textContent,
+        test: !r.querySelector('.set-test').hidden, clear: !r.querySelector('.set-key-clear').hidden, model: r.querySelector('.set-model').value };
+    })()`);
+    assert.deepStrictEqual(await dsRow(), { status: 'missing', hint: '', test: false, clear: false, model: 'deepseek-flash' });
+    await js(`(() => {
+      const input = document.querySelector('#settings-ai .set-agent[data-agent="deepseek"] .set-key');
+      input.value = 'sk-e2e-secret-9f3a';
+      input.dispatchEvent(new Event('input'));
+      document.querySelector('#settings-ai .set-agent[data-agent="deepseek"] .set-key-save').click();
+      return true;
+    })()`);
+    let d1 = null;
+    for (let i = 0; i < 50; i++) { d1 = await dsRow(); if (d1 && d1.status === 'ready') break; await wait(100); }
+    assert.deepStrictEqual(d1, { status: 'ready', hint: '••••9f3a', test: true, clear: true, model: 'deepseek-flash' }, 'deepseek ready: ' + JSON.stringify(d1));
+    assert.strictEqual(apiSeen[0].auth, 'Bearer sk-e2e-secret-9f3a');
+    assert.ok(!JSON.stringify(await js('window.clay.aiAgents()')).includes('sk-e2e'), 'renderer never sees the key');
+    const keysFile = path.join(process.env.CLAY_USERDATA, 'ai-keys.json');
+    if (fs.existsSync(keysFile)) assert.ok(!fs.readFileSync(keysFile, 'utf8').includes('sk-e2e'), 'key is not stored in plain text');
+    await js(`(() => { const s = document.querySelector('#settings-ai .set-agent[data-agent="deepseek"] .set-model'); s.value = 'deepseek-v4-pro'; s.dispatchEvent(new Event('change')); return true; })()`);
+    await wait(300);
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(process.env.CLAY_USERDATA, 'ai-settings.json'), 'utf8')).models.deepseek, 'deepseek-v4-pro');
+    await js(`document.querySelector('#settings-modal .modal-close, #settings-modal [data-close]') && document.querySelector('#settings-modal .modal-close, #settings-modal [data-close]').click()`);
+
+    await js(`(() => { const ed = window.__clayEditor; ed.select(ed.getWrapper().find('h1')[0]); return true; })()`);
+    await js(`window.__clayEditor.runCommand('clay:ai-edit')`);
+    await wait(200);
+    const options = await js(`[...document.querySelectorAll('#ai-pop .ai-agent option')].map((o) => o.value)`);
+    assert.ok(options.includes('deepseek'), 'deepseek selectable in popover: ' + JSON.stringify(options));
+    await js(`(() => {
+      const pop = document.querySelector('#ai-pop');
+      const sel = pop.querySelector('.ai-agent'); sel.value = 'deepseek'; sel.dispatchEvent(new Event('change'));
+      pop.querySelector('.ai-input').value = '字号改成 44';
+      pop.querySelector('.ai-go').click();
+      return true;
+    })()`);
+    let dsSize = '';
+    for (let i = 0; i < 60; i++) { dsSize = (await style()).size; if (dsSize === '44px') break; await wait(100); }
+    assert.strictEqual(dsSize, '44px', 'deepseek patch applied');
+    const last = apiSeen[apiSeen.length - 1].json;
+    assert.strictEqual(last.model, 'deepseek-v4-pro');
+    assert.deepStrictEqual(last.response_format, { type: 'json_object' });
+    assert.match(last.messages[1].content, /字号改成 44/);
+    await new Promise((r) => server.close(r));
 
     process.stdout.write('ai-edit.e2e: ok\n');
     ok = true;

@@ -1002,6 +1002,7 @@
   function applyAiDetect(res) {
     aiState.agents = res && res.supported ? (res.agents || []) : [];
     aiState.supported = !!(res && res.supported);
+    aiState.cliSupported = !!(res && res.supported && res.cliSupported !== false);
     if (res && res.settings) aiState.settings = res.settings;
   }
 
@@ -1335,7 +1336,7 @@
       const code = res && res.error;
       if (code === 'cancelled') return finish('');
       const errKey = 'ai.err.' + code;
-      const known = ['not-installed', 'timeout', 'bad-output', 'agent-failed', 'prompt-too-large'].indexOf(code) > -1;
+      const known = ['not-installed', 'timeout', 'bad-output', 'agent-failed', 'prompt-too-large', 'auth', 'no-key'].indexOf(code) > -1;
       let text = known ? t(errKey, { agent: agentLabel }) : t('ai.err.generic', { error: (res && (res.detail || res.error)) || '' });
       if (res && res.detail && known) text += '\n' + res.detail;
       return finish(text);
@@ -1440,13 +1441,15 @@
 
   function aiStatusOf(agent) {
     const test = settingsState.tests.get(agent.id);
-    if (!agent.available) return { key: 'missing', text: t('settings.ai.status.missing') };
+    if (!agent.available) return agent.kind === 'api'
+      ? { key: 'missing', text: t('settings.ai.status.noKey') }
+      : { key: 'missing', text: t('settings.ai.status.missing') };
     if (test && test.status === 'testing') return { key: 'testing', text: t('settings.ai.status.testing') };
     if (test && test.status === 'ready') return { key: 'ready', text: t('settings.ai.status.ready') };
     if (test && test.status === 'auth') return { key: 'auth', text: t('settings.ai.status.auth') };
     if (test && test.status === 'timeout') return { key: 'error', text: t('settings.ai.status.timeout') };
     if (test && test.status === 'error') return { key: 'error', text: t('settings.ai.status.error') };
-    return { key: 'installed', text: t('settings.ai.status.installed') };
+    return { key: 'installed', text: t(agent.kind === 'api' ? 'settings.ai.status.keySet' : 'settings.ai.status.installed') };
   }
 
   async function openSettings() {
@@ -1465,7 +1468,7 @@
   function fillAiVersions() {
     if (!(window.clay && window.clay.aiVersion)) return;
     aiAgentsAvailable().forEach((a) => {
-      if (a.version || settingsState.versions.has(a.id)) return;
+      if (a.kind === 'api' || a.version || settingsState.versions.has(a.id)) return;
       window.clay.aiVersion(a.id).then((v) => {
         settingsState.versions.set(a.id, v || '');
         refreshAgentRow(a.id);
@@ -1473,8 +1476,9 @@
     });
   }
 
-  function testAllAiAgents() {
+  function testAllAiAgents(kind) {
     aiAgentsAvailable().forEach((a) => {
+      if (kind === 'cli' && a.kind === 'api') return;
       if ((settingsState.tests.get(a.id) || {}).status !== 'testing') testAiAgent(a.id);
     });
   }
@@ -1527,7 +1531,35 @@
     timeout.onchange = () => saveAiSettings({ timeoutSec: Number(timeout.value) });
     mount.appendChild(prefs);
 
-    // agent 列表
+    const cliAgents = (aiState.agents || []).filter((a) => a.kind !== 'api');
+    const apiAgents = (aiState.agents || []).filter((a) => a.kind === 'api');
+
+    // API 直连(商店版也能用)
+    if (apiAgents.length) {
+      const apiHead = document.createElement('div');
+      apiHead.className = 'set-row-head';
+      apiHead.innerHTML = '<span></span>';
+      apiHead.querySelector('span').textContent = t('settings.ai.api');
+      mount.appendChild(apiHead);
+      const apiList = document.createElement('div');
+      apiList.className = 'set-agents';
+      apiAgents.forEach((a) => apiList.appendChild(buildAgentRow(a)));
+      mount.appendChild(apiList);
+      const apiNote = document.createElement('p');
+      apiNote.className = 'set-note';
+      apiNote.textContent = t('settings.ai.apiHow');
+      mount.appendChild(apiNote);
+    }
+
+    if (!aiState.cliSupported) {
+      const p = document.createElement('p');
+      p.className = 'set-note';
+      p.textContent = t('settings.ai.cliUnsupported');
+      mount.appendChild(p);
+      return;
+    }
+
+    // 本机 agent 列表
     const head = document.createElement('div');
     head.className = 'set-row-head';
     head.innerHTML = '<span></span><div class="set-head-actions"><button type="button" class="btn btn-soft btn-sm" id="set-ai-test-all"></button>' +
@@ -1535,9 +1567,10 @@
     head.querySelector('span').textContent = t('settings.ai.agents');
     const testAll = head.querySelector('#set-ai-test-all');
     testAll.textContent = t('settings.ai.testAll');
-    testAll.hidden = !available.length;
-    testAll.disabled = settingsState.busy || available.some((x) => (settingsState.tests.get(x.id) || {}).status === 'testing');
-    testAll.onclick = () => testAllAiAgents();
+    const cliAvailable = available.filter((a) => a.kind !== 'api');
+    testAll.hidden = !cliAvailable.length;
+    testAll.disabled = settingsState.busy || cliAvailable.some((x) => (settingsState.tests.get(x.id) || {}).status === 'testing');
+    testAll.onclick = () => testAllAiAgents('cli');
     const refresh = head.querySelector('#set-ai-refresh');
     refresh.textContent = settingsState.busy ? t('settings.ai.refreshing') : t('settings.ai.refresh');
     refresh.disabled = settingsState.busy;
@@ -1546,7 +1579,7 @@
 
     const list = document.createElement('div');
     list.className = 'set-agents';
-    (aiState.agents || []).forEach((a) => list.appendChild(buildAgentRow(a)));
+    cliAgents.forEach((a) => list.appendChild(buildAgentRow(a)));
     mount.appendChild(list);
 
     const how = document.createElement('p');
@@ -1555,7 +1588,94 @@
     mount.appendChild(how);
   }
 
+  /* API 直连那一行:Key 只写不读(主进程只回末四位),模型可选。 */
+  function buildApiRow(a) {
+    const st = aiStatusOf(a);
+    const test = settingsState.tests.get(a.id);
+    const row = document.createElement('div');
+    row.className = 'set-agent set-api';
+    row.dataset.agent = a.id;
+    row.innerHTML =
+      '<div class="set-agent-main"><span class="set-dot"></span><b></b><span class="set-ver"></span>' +
+        '<span class="set-status"></span></div>' +
+      '<div class="set-api-fields">' +
+        '<input type="password" class="set-key" autocomplete="off" spellcheck="false">' +
+        '<button type="button" class="btn btn-soft btn-sm set-key-save"></button>' +
+        '<button type="button" class="btn btn-soft btn-sm set-key-clear"></button>' +
+        '<select class="set-model"></select></div>' +
+      '<div class="set-agent-detail" hidden></div>' +
+      '<div class="set-agent-actions">' +
+        '<button type="button" class="btn btn-soft btn-sm set-test"></button>' +
+        '<button type="button" class="btn btn-soft btn-sm set-key-link"></button></div>';
+    row.querySelector('.set-dot').className = 'set-dot ' + st.key;
+    row.querySelector('b').textContent = a.label;
+    row.querySelector('.set-ver').textContent = a.available ? a.keyHint || '' : '';
+    row.querySelector('.set-status').textContent = st.text;
+    row.querySelector('.set-status').className = 'set-status ' + st.key;
+    const input = row.querySelector('.set-key');
+    input.placeholder = a.available ? t('settings.ai.keyReplace') : t('settings.ai.keyPlaceholder');
+    input.setAttribute('aria-label', t('settings.ai.keyLabel', { agent: a.label }));
+    const save = row.querySelector('.set-key-save');
+    save.textContent = t('settings.ai.keySave');
+    save.disabled = true;
+    input.oninput = () => { save.disabled = !input.value.trim(); };
+    input.onkeydown = (e) => { if (e.key === 'Enter' && input.value.trim()) { e.preventDefault(); saveApiKey(a.id, input.value); } };
+    save.onclick = () => saveApiKey(a.id, input.value);
+    const clear = row.querySelector('.set-key-clear');
+    clear.textContent = t('settings.ai.keyClear');
+    clear.hidden = !a.available;
+    clear.onclick = () => saveApiKey(a.id, '');
+    const model = row.querySelector('.set-model');
+    model.setAttribute('aria-label', t('settings.ai.model'));
+    (a.models || []).forEach((m) => {
+      const o = document.createElement('option');
+      o.value = m;
+      o.textContent = m;
+      model.appendChild(o);
+    });
+    model.value = a.model || '';
+    model.onchange = () => { a.model = model.value; saveAiSettings({ models: { [a.id]: model.value } }); };
+    const detail = row.querySelector('.set-agent-detail');
+    const hint = st.key === 'auth' ? t('settings.ai.keyAuthHint', { agent: a.label }) : aiShortDetail(test && test.detail);
+    if (hint) { detail.hidden = false; detail.textContent = hint; }
+    const testBtn = row.querySelector('.set-test');
+    testBtn.textContent = t('settings.ai.test');
+    testBtn.hidden = !a.available;
+    testBtn.disabled = st.key === 'testing';
+    testBtn.onclick = () => testAiAgent(a.id);
+    const link = row.querySelector('.set-key-link');
+    link.textContent = t('settings.ai.keyGet');
+    link.hidden = !(a.keyUrl && window.clay && window.clay.aiOpenKeyPage);
+    link.onclick = () => window.clay.aiOpenKeyPage(a.id);
+    return row;
+  }
+
+  async function saveApiKey(id, key) {
+    if (!(window.clay && window.clay.aiSetKey)) return;
+    let res = null;
+    try { res = await window.clay.aiSetKey(id, key); } catch (e) { res = null; }
+    if (!res || !res.ok) { toast(t(res && res.error === 'bad-key' ? 'settings.ai.keyBad' : 'settings.ai.keyFailed')); return; }
+    const list = aiState.agents || [];
+    const i = list.findIndex((x) => x.id === id);
+    const entry = Object.assign({}, res);
+    delete entry.ok;
+    if (i > -1) list[i] = Object.assign({}, list[i], entry);
+    settingsState.tests.delete(id);
+    renderSettings();
+    if (res.available) {
+      toast(t('settings.ai.keySaved', { agent: res.label }));
+      testAiAgent(id);
+      if (editor) {
+        const sel = editor.getSelected();
+        if (sel) editor.trigger('component:selected', sel);
+      }
+    } else {
+      toast(t('settings.ai.keyCleared', { agent: res.label }));
+    }
+  }
+
   function buildAgentRow(a) {
+    if (a.kind === 'api') return buildApiRow(a);
     const st = aiStatusOf(a);
     const test = settingsState.tests.get(a.id);
     const row = document.createElement('div');
