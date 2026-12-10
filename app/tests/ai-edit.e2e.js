@@ -30,7 +30,13 @@ let input = '';
 process.stdin.on('data', (c) => { input += c; });
 process.stdin.on('end', () => {
   fs.writeFileSync(${JSON.stringify(promptLog)}, input);
-  setTimeout(() => process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: '', structured_output: ${JSON.stringify(PATCH)} })), input.includes('SLOW') ? 1800 : 200);
+  // MULTI:给提示词里列出的每个元素各返回一项,字号 = 30 + 编号
+  const count = Math.max(1, (input.match(/^## Selected element \\d+ \\(outerHTML\\)/gm) || []).length);
+  const out = input.includes('MULTI')
+    ? { summary: '多个元素一起改', edits: Array.from({ length: count }, (_, i) => ({ element: i + 1, html: null, insertBefore: null, insertAfter: null,
+        styles: [{ selector: '@self', declarations: [{ property: 'font-size', value: (30 + i + 1) + 'px' }] }] })) }
+    : ${JSON.stringify(PATCH)};
+  setTimeout(() => process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: '', structured_output: out })), input.includes('SLOW') ? 1800 : 200);
 });
 `);
 fs.chmodSync(path.join(binDir, 'claude'), 0o755);
@@ -157,6 +163,40 @@ app.whenReady().then(async () => {
     await js(`document.querySelector('#btn-undo').click()`);
     await wait(400);
     assert.strictEqual(await pStyle(), pBefore, 'second undo reverts B');
+
+    // 多选:一次对话改一组;组之间可以重叠(h1+p 慢,p 单独快),各自一步撤销。
+    const sizes = () => js(`(() => { const d = window.__clayEditor.Canvas.getDocument(); return ['h1', 'p', 'section'].map((s) => getComputedStyle(d.querySelector(s)).fontSize); })()`);
+    const base = await sizes();
+    const submitGroup = async (sels, text) => {
+      await js(`(() => { const ed = window.__clayEditor; const w = ed.getWrapper(); ed.select(${JSON.stringify(sels)}.map((s) => w.find(s)[0])); ed.runCommand('clay:ai-edit'); return true; })()`);
+      await wait(250);
+      return js(`(() => {
+        const pop = document.querySelector('#ai-pop');
+        const state = { visible: !pop.hidden, title: pop.querySelector('.ai-title').textContent };
+        pop.querySelector('.ai-input').value = ${JSON.stringify(text)};
+        pop.querySelector('.ai-go').click();
+        return state;
+      })()`);
+    };
+    const g1 = await submitGroup(['h1', 'p'], 'MULTI SLOW 一起放大');
+    assert.strictEqual(g1.visible, true);
+    assert.match(g1.title, /2/, 'title shows element count: ' + g1.title);
+    await wait(150);
+    await submitGroup(['p'], 'MULTI 再改一组');
+    await wait(80);
+    const tags = await js(`[...document.querySelectorAll('#ai-busy-layer .ai-busy-tag')].map((n) => n.textContent)`);
+    assert.strictEqual(tags.length, 2, 'h1 and p marked: ' + JSON.stringify(tags));
+    assert(tags.some((x) => /×2/.test(x)), 'p is in two jobs: ' + JSON.stringify(tags));
+    for (let i = 0; i < 60 && (await sizes())[1] !== '31px'; i++) await wait(100);
+    assert.deepStrictEqual(await sizes(), [base[0], '31px', base[2]], 'fast group applied first');
+    for (let i = 0; i < 60 && (await sizes())[0] !== '31px'; i++) await wait(100);
+    assert.deepStrictEqual(await sizes(), ['31px', '32px', base[2]], 'slow group applied to h1 and p');
+    await js(`document.querySelector('#btn-undo').click()`);
+    await wait(400);
+    assert.deepStrictEqual(await sizes(), [base[0], '31px', base[2]], 'one undo reverts the whole slow group');
+    await js(`document.querySelector('#btn-undo').click()`);
+    await wait(400);
+    assert.deepStrictEqual(await sizes(), base, 'second undo reverts the other group');
 
     process.stdout.write('ai-edit.e2e: ok\n');
     ok = true;

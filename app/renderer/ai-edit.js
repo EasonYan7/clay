@@ -2,9 +2,10 @@
  * 拿回一个 JSON 补丁,再通过 GrapesJS 模型应用 —— 一次 AI 修改 = 一步撤销。
  *
  * 补丁格式(与 app/ai-agents.js 的 PATCH_SCHEMA 一致):
- *   { summary, html|null, styles:[{selector, declarations:[{property,value}]}],
- *     insertBefore|null, insertAfter|null }
- * selector 为 "@self" 时作用于选中元素本身(componentFirst 下落在它的 #id 规则上)。 */
+ *   { summary, edits: [{ element: 1..N, html|null, styles:[{selector, declarations:[{property,value}]}],
+ *                        insertBefore|null, insertAfter|null }] }
+ * 一次可以带多个选中元素;selector 为 "@self" 时作用于这一项对应的元素(落在它的 #id 规则上)。
+ * 也接受旧的单元素格式(顶层 html/styles/...),当作 element 1。 */
 (function () {
   const MAX_HTML = 16000;
   const MAX_CSS = 12000;
@@ -80,43 +81,43 @@
     };
   }
 
-  function buildPrompt(ctx, instruction, locale) {
+  function buildPrompt(ctxs, instruction, locale) {
+    const list = Array.isArray(ctxs) ? ctxs : [ctxs];
+    const multi = list.length > 1;
     const lang = locale === 'en-US' ? 'English' : 'Simplified Chinese';
-    return [
+    const head = [
       'You are a precise front-end editing engine inside Clay, a visual HTML editor.',
-      'The user selected ONE element on an HTML page and describes a change in natural language.',
+      multi
+        ? 'The user selected ' + list.length + ' elements on an HTML page (numbered 1-' + list.length + ' below) and describes ONE change that applies to them.'
+        : 'The user selected ONE element on an HTML page and describes a change in natural language.',
       'Do not use any tools or read any files. Everything you need is below.',
       'Respond with ONLY a JSON object (no prose, no markdown fences) of this shape:',
-      '{"summary": string, "html": string|null, "styles": [{"selector": string, "declarations": [{"property": string, "value": string}]}], "insertBefore": string|null, "insertAfter": string|null}',
+      '{"summary": string, "edits": [{"element": number, "html": string|null, "styles": [{"selector": string, "declarations": [{"property": string, "value": string}]}], "insertBefore": string|null, "insertAfter": string|null}]}',
       '',
       'Rules:',
-      '- Prefer "styles" with selector "@self" for visual changes (size, color, spacing, background, borders, shadows) of the selected element.',
-      '- Use "html" (the full replacement outerHTML of the selected element, same root tag unless asked) only when the structure, text, attributes or classes must change. Otherwise null.',
+      '- "element" is the number of the selected element that edit changes' + (multi ? '. Give at most one edit per element; leave out elements the request does not need to change.' : ' (always 1).'),
+      '- Prefer "styles" with selector "@self" for visual changes (size, color, spacing, background, borders, shadows) of that element.',
+      '- Use "html" (the full replacement outerHTML of that element, same root tag unless asked) only when the structure, text, attributes or classes must change. Otherwise null.',
+      multi ? '- Selected elements may be nested; never return "html" for an element that contains another selected element you also edit.' : null,
       '- To add something behind or around the element (e.g. a background layer), either style "@self" (background, ::before is NOT available) or return "html" that wraps/extends it.',
       '- Use "insertBefore"/"insertAfter" only to add new sibling elements.',
       '- Other selectors are allowed only for new classes you introduce in "html"; never restyle unrelated page elements.',
-      ctx.tailwind
+      list[0].tailwind
         ? '- The page uses Tailwind CSS (Play CDN). Prefer changing Tailwind utility classes via "html".'
         : '- The page uses plain CSS.',
       '- Never output <script> tags or inline event handlers. Keep existing ids, classes and data-* attributes unless the change requires otherwise.',
       '- CSS values must be plain values without semicolons or braces.',
       '- "summary": one short sentence in ' + lang + ' describing what you changed.',
-      '',
-      '## Selected element (outerHTML)',
-      ctx.html,
-      '',
-      '## Parent element',
-      ctx.parent || '(none)',
-      '',
-      '## CSS rules currently matching the element',
-      ctx.cssRules || '(none)',
-      '',
-      '## Computed style summary (viewport ' + ctx.viewport + ')',
-      ctx.computed,
-      '',
-      '## User request',
-      instruction,
-    ].join('\n');
+    ].filter((l) => l !== null);
+    const body = [];
+    list.forEach((ctx, i) => {
+      const n = multi ? ' ' + (i + 1) : '';
+      body.push('', '## Selected element' + n + ' (outerHTML)' + (multi ? '' : ' — element 1'), ctx.html,
+        '', '## Parent of element' + n, ctx.parent || '(none)',
+        '', '## CSS rules currently matching element' + n, ctx.cssRules || '(none)',
+        '', '## Computed style summary of element' + n + ' (viewport ' + ctx.viewport + ')', ctx.computed);
+    });
+    return head.concat(body, ['', '## User request', instruction]).join('\n');
   }
 
   function cleanDeclarations(list) {
@@ -136,18 +137,11 @@
     try { document.createDocumentFragment().querySelector(sel); return true; } catch (e) { return false; }
   }
 
-  /* 检查补丁是否有可应用的内容;返回规整后的补丁或 null。 */
-  function normalizePatch(patch) {
-    if (!patch || typeof patch !== 'object') return null;
+  function normalizeEdit(e) {
+    if (!e || typeof e !== 'object') return null;
     const str = (v) => (typeof v === 'string' && v.trim() ? v : null);
-    const out = {
-      summary: typeof patch.summary === 'string' ? patch.summary.trim().slice(0, 200) : '',
-      html: str(patch.html),
-      insertBefore: str(patch.insertBefore),
-      insertAfter: str(patch.insertAfter),
-      styles: [],
-    };
-    (Array.isArray(patch.styles) ? patch.styles : []).forEach((s) => {
+    const out = { html: str(e.html), insertBefore: str(e.insertBefore), insertAfter: str(e.insertAfter), styles: [] };
+    (Array.isArray(e.styles) ? e.styles : []).forEach((s) => {
       if (!s) return;
       const selector = typeof s.selector === 'string' ? s.selector.trim() : '';
       const style = cleanDeclarations(s.declarations);
@@ -159,30 +153,49 @@
     return out;
   }
 
-  /* 同步应用,GrapesJS 会把同一调用栈内的改动合并为一个撤销组。返回新的选中组件。 */
-  function applyPatch(ed, comp, patch, sanitize) {
-    const clean = (html) => (sanitize ? sanitize(html) : html);
+  /* 检查补丁是否有可应用的内容;返回 { summary, edits:[{index(0 起), ...}] } 或 null。
+   * count = 这次请求选中的元素个数,越界或重复的项丢弃。 */
+  function normalizePatch(patch, count) {
+    if (!patch || typeof patch !== 'object') return null;
+    const n = Math.max(1, count || 1);
+    const raw = Array.isArray(patch.edits) ? patch.edits : [Object.assign({ element: 1 }, patch)];
+    const seen = new Set();
+    const edits = [];
+    raw.forEach((e) => {
+      const index = (e && Number.isInteger(Number(e.element)) ? Number(e.element) : (n === 1 ? 1 : 0)) - 1;
+      if (index < 0 || index >= n || seen.has(index)) return;
+      const clean = normalizeEdit(e);
+      if (!clean) return;
+      seen.add(index);
+      edits.push(Object.assign({ index }, clean));
+    });
+    if (!edits.length) return null;
+    return { summary: typeof patch.summary === 'string' ? patch.summary.trim().slice(0, 200) : '', edits };
+  }
+
+  function applyEdit(ed, comp, edit, clean) {
     let target = comp;
     const parent = comp.parent && comp.parent();
-    if (patch.html && parent) {
-      const html = clean(patch.html).trim();
+    if (!parent) return null;   // 已被同一补丁里更外层的替换带走
+    if (edit.html) {
+      const html = clean(edit.html).trim();
       if (html) {
         const added = comp.replaceWith(html);
         if (added && added.length) target = added[0];
       }
     }
-    if (parent && (patch.insertBefore || patch.insertAfter)) {
+    if (edit.insertBefore || edit.insertAfter) {
       const host = target.parent() || parent;
-      if (patch.insertBefore) {
-        const html = clean(patch.insertBefore).trim();
+      if (edit.insertBefore) {
+        const html = clean(edit.insertBefore).trim();
         if (html) host.append(html, { at: target.index() });
       }
-      if (patch.insertAfter) {
-        const html = clean(patch.insertAfter).trim();
+      if (edit.insertAfter) {
+        const html = clean(edit.insertAfter).trim();
         if (html) host.append(html, { at: target.index() + 1 });
       }
     }
-    patch.styles.forEach((s) => {
+    edit.styles.forEach((s) => {
       if (s.selector === '@self') {
         target.addStyle(s.style);
         return;
@@ -192,6 +205,22 @@
       else ed.Css.setRule(s.selector, s.style);
     });
     return target;
+  }
+
+  /* 同步应用,GrapesJS 会把同一调用栈内的改动合并为一个撤销组。
+   * comps = 请求时选中的组件(按编号);返回与之一一对应的新组件(没改到的为原组件,已不存在的为 null)。 */
+  function applyPatch(ed, comps, patch, sanitize) {
+    const list = Array.isArray(comps) ? comps : [comps];
+    const clean = (html) => (sanitize ? sanitize(html) : html);
+    const targets = list.slice();
+    // 先改样式、后做整段替换:替换外层元素时,里面已选中的元素先拿到自己的样式。
+    const order = patch.edits.slice().sort((a, b) => (a.html ? 1 : 0) - (b.html ? 1 : 0));
+    order.forEach((edit) => {
+      const comp = list[edit.index];
+      if (!comp) return;
+      targets[edit.index] = applyEdit(ed, comp, edit, clean);
+    });
+    return targets;
   }
 
   window.ClayAiEdit = { buildContext, buildPrompt, normalizePatch, applyPatch };

@@ -8,7 +8,7 @@ const {
   createAiAgents, ADAPTERS, extractJsonObject, parseJsonEnvelope, parseJsonLines,
 } = require('../ai-agents');
 
-const PATCH = { summary: '标题改大', html: null, styles: [{ selector: '@self', declarations: [{ property: 'font-size', value: '40px' }] }], insertBefore: null, insertAfter: null };
+const PATCH = { summary: '标题改大', edits: [{ element: 1, html: null, styles: [{ selector: '@self', declarations: [{ property: 'font-size', value: '40px' }] }], insertBefore: null, insertAfter: null }] };
 
 function writeScript(dir, name, body) {
   const file = path.join(dir, name);
@@ -71,7 +71,7 @@ process.stdin.on('data', (c) => { input += c; });
 process.stdin.on('end', () => {
   if (args[0] !== 'exec' || args[args.length - 1] !== '-') process.exit(3);
   const schema = JSON.parse(fs.readFileSync(args[args.indexOf('--output-schema') + 1], 'utf8'));
-  if (!schema.required.includes('styles')) process.exit(5);
+  if (!schema.required.includes('edits') || !schema.properties.edits.items.required.includes('styles')) process.exit(5);
   fs.writeFileSync(args[args.indexOf('-o') + 1], ${patchJson});
   process.stdout.write('{"type":"turn.completed"}\\n');
 });`);

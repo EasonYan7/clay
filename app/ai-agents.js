@@ -19,37 +19,52 @@ const RUN_TIMEOUT_MS = 180000;
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const MAX_PROMPT_BYTES = 200 * 1024;
 
-/* 补丁协议。所有字段都必填(可为 null / 空数组),以兼容 OpenAI 结构化输出的严格模式。 */
-const PATCH_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['summary', 'html', 'styles', 'insertBefore', 'insertAfter'],
-  properties: {
-    summary: { type: 'string', description: 'One short sentence describing the change, in the user\'s language.' },
-    html: { type: ['string', 'null'], description: 'Replacement outerHTML for the selected element, or null to keep its markup.' },
-    styles: {
-      type: 'array',
-      description: 'CSS declarations to apply. Use selector "@self" for the selected element.',
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['selector', 'declarations'],
-        properties: {
-          selector: { type: 'string' },
-          declarations: {
-            type: 'array',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              required: ['property', 'value'],
-              properties: { property: { type: 'string' }, value: { type: 'string' } },
-            },
-          },
+/* 补丁协议。所有字段都必填(可为 null / 空数组),以兼容 OpenAI 结构化输出的严格模式。
+ * 一次请求可以带多个选中元素(按 1..N 编号),edits 里每一项改其中一个。 */
+const STYLE_LIST_SCHEMA = {
+  type: 'array',
+  description: 'CSS declarations to apply. Use selector "@self" for this edit\'s element.',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['selector', 'declarations'],
+    properties: {
+      selector: { type: 'string' },
+      declarations: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['property', 'value'],
+          properties: { property: { type: 'string' }, value: { type: 'string' } },
         },
       },
     },
-    insertBefore: { type: ['string', 'null'], description: 'HTML to insert before the selected element, or null.' },
-    insertAfter: { type: ['string', 'null'], description: 'HTML to insert after the selected element, or null.' },
+  },
+};
+
+const PATCH_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['summary', 'edits'],
+  properties: {
+    summary: { type: 'string', description: 'One short sentence describing the change, in the user\'s language.' },
+    edits: {
+      type: 'array',
+      description: 'One entry per selected element you change. Leave out elements that need no change.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['element', 'html', 'styles', 'insertBefore', 'insertAfter'],
+        properties: {
+          element: { type: 'integer', description: 'Number of the selected element (1-based), as listed in the prompt.' },
+          html: { type: ['string', 'null'], description: 'Replacement outerHTML for that element, or null to keep its markup.' },
+          styles: STYLE_LIST_SCHEMA,
+          insertBefore: { type: ['string', 'null'], description: 'HTML to insert before that element, or null.' },
+          insertAfter: { type: ['string', 'null'], description: 'HTML to insert after that element, or null.' },
+        },
+      },
+    },
   },
 };
 
