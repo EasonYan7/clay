@@ -18,7 +18,7 @@ CLAY_MAS_PROFILE=/path/to/development.provisionprofile npm run dist:mas-dev
 CLAY_MAS_PROFILE=/path/to/distribution.provisionprofile npm run dist:mas
 ```
 
-上传前用 `CLAY_MAS_BUILD_NUMBER` 设置构建号，它必须大于之前上传过的所有构建号。0.1.4 用了 `4`，0.1.5 用 `5`，之后每次上传递增。
+上传前用 `CLAY_MAS_BUILD_NUMBER` 设置构建号，它必须大于之前上传过的所有构建号。0.1.4 用了 `4`，0.1.5 用 `5`，0.2.0 用 `6`，之后每次上传递增。
 
 无签名构建用于核对 arm64 二进制、只含中英文语言目录和包内容。用 `dist:mas-dev` 生成可在已登记 Mac 上安装的测试版，验证 HTML 打开和拖入、同目录 CSS 与图片、原地保存、另存为、PDF 导出，以及退出后恢复最近文件和工作区。也要验证取消或拒绝文件夹授权时仍保留编辑内容。正式命令在 `app/dist/mas/` 生成签名的 `.pkg`，可以用 Transporter 上传到 App Store Connect。
 
