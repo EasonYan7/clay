@@ -18,7 +18,7 @@ const sandboxFolders = isStoreBuild ? createSandboxFolders({
   startAccess: (bookmark) => app.startAccessingSecurityScopedResource(bookmark),
 }) : null;
 if (sandboxFolders) app.once('will-quit', () => sandboxFolders.release());
-const aiAgents = createAiAgents({ isStoreBuild });
+const aiAgents = createAiAgents({ isStoreBuild, settingsFile: path.join(app.getPath('userData'), 'ai-settings.json') });
 app.once('will-quit', () => aiAgents.cancelAll());
 
 // 运行模式的页面经自定义协议提供。standard 让相对路径/子页面按普通网站解析，
@@ -45,7 +45,7 @@ const RENDERER_INDEX_URL = pathToFileURL(RENDERER_INDEX_PATH).href;
 
 const MAIN_MESSAGES = {
   'zh-CN': {
-    about: '关于 Clay', hide: '隐藏 Clay', quit: '退出 Clay', file: '文件', open: '打开 HTML 文件…',
+    about: '关于 Clay', settings: '设置…', hide: '隐藏 Clay', quit: '退出 Clay', file: '文件', open: '打开 HTML 文件…',
     help: '帮助', exit: '退出', privacyPolicy: '隐私政策…', thirdPartyNotices: '开源许可…',
     updateMenu: '更新', updateDownloading: '正在下载更新…',
     checkUpdates: '检查更新…', updateTitle: 'Clay 软件更新', updateAvailable: '发现新版本 {version}',
@@ -73,7 +73,7 @@ const MAIN_MESSAGES = {
     runExternalOpen: '在浏览器中打开',
   },
   'en-US': {
-    about: 'About Clay', hide: 'Hide Clay', quit: 'Quit Clay', file: 'File', open: 'Open HTML File…',
+    about: 'About Clay', settings: 'Settings…', hide: 'Hide Clay', quit: 'Quit Clay', file: 'File', open: 'Open HTML File…',
     help: 'Help', exit: 'Exit', privacyPolicy: 'Privacy Policy…', thirdPartyNotices: 'Open Source Licenses…',
     updateMenu: 'Update', updateDownloading: 'Downloading Update…',
     checkUpdates: 'Check for Updates…', updateTitle: 'Clay Software Update', updateAvailable: 'Clay {version} is available',
@@ -763,6 +763,9 @@ function buildMenu() {
       label: 'Clay',
       submenu: [
         { role: 'about', label: mt('about') },
+        { type: 'separator' },
+        { id: 'clay-settings', label: mt('settings'), accelerator: 'CmdOrCtrl+,', click: () => win && win.webContents.send('clay-menu', 'settings') },
+        { type: 'separator' },
         ...(isStoreBuild ? [] : [{ id: 'clay-check-updates', label: mt('checkUpdates'), click: () => { void showUpdates(); } }]),
         ...(isStoreBuild ? [{ id: 'clay-privacy-policy', label: mt('privacyPolicy'), click: openPrivacyPolicy }] : []),
         { id: 'clay-third-party-notices', label: mt('thirdPartyNotices'), click: openThirdPartyNotices },
@@ -807,6 +810,8 @@ function buildMenu() {
           click: () => win && win.webContents.send('clay-menu', 'copy-code'),
         },
         ...(isWindows ? [
+          { type: 'separator' },
+          { id: 'clay-settings', label: mt('settings'), accelerator: 'Ctrl+,', click: () => win && win.webContents.send('clay-menu', 'settings') },
           { type: 'separator' },
           { role: 'close', label: mt('close') },
           { role: 'quit', label: mt('exit') },
@@ -1521,9 +1526,34 @@ ipcMain.handle('clay:load-workspace', async (event) => {
 });
 
 /* 本地 AI agent:只给主窗口主 frame 用。商店版 / Windows 下 detect 返回 supported:false。 */
-ipcMain.handle('clay:ai-agents', async (event) => {
+ipcMain.handle('clay:ai-agents', async (event, refresh) => {
   if (!isTrustedMainFrameEvent(event)) return { supported: false, agents: [] };
-  return aiAgents.detect();
+  // 只找路径,不跑 --version:各家 CLI 冷启动可能要几秒,版本号由 clay:ai-version 并行补
+  return aiAgents.detect({ refresh: refresh === true, versions: false });
+});
+
+ipcMain.handle('clay:ai-version', async (event, agentId) => {
+  if (!isTrustedMainFrameEvent(event) || typeof agentId !== 'string') return '';
+  return aiAgents.version(agentId);
+});
+
+ipcMain.handle('clay:ai-test', async (event, agentId) => {
+  if (!isTrustedMainFrameEvent(event) || typeof agentId !== 'string') return { status: 'error', error: 'forbidden' };
+  if (!aiAgents.supported) return { status: 'error', error: 'unsupported' };
+  return aiAgents.test(agentId);
+});
+
+ipcMain.handle('clay:ai-settings', async (event, partial) => {
+  if (!isTrustedMainFrameEvent(event)) return { ok: false, error: 'forbidden' };
+  if (partial === undefined || partial === null) return { ok: true, settings: aiAgents.getSettings(), rejected: [] };
+  return aiAgents.setSettings(partial);
+});
+
+/* 设置里“选择可执行文件…”:只返回路径,真正是否接受由 setSettings 校验。 */
+ipcMain.handle('clay:ai-pick-binary', async (event) => {
+  if (!isTrustedMainFrameEvent(event) || !aiAgents.supported) return '';
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'showHiddenFiles', 'treatPackageAsDirectory'] });
+  return r.canceled || !r.filePaths.length ? '' : r.filePaths[0];
 });
 
 ipcMain.handle('clay:ai-run', async (event, agentId, prompt, requestId) => {

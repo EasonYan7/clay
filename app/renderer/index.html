@@ -48,6 +48,7 @@
         <button type="button" data-locale="zh-CN" title="中文" data-i18n-title="locale.zh">中</button>
         <button type="button" data-locale="en-US" title="English" data-i18n-title="locale.en">EN</button>
       </div>
+      <button id="btn-settings" class="icon-btn" type="button" title="设置  ⌘," data-i18n-title="toolbar.settings"></button>
       <button id="btn-theme" class="icon-btn" title="切换主题" data-i18n-title="toolbar.theme"></button>
       <button id="btn-save" class="btn btn-primary" title="保存到源文件  ⌘S" data-i18n-title="toolbar.save">
         <span class="btn-ic"></span><span data-i18n="common.save">保存</span><span id="save-dot" hidden></span>
@@ -182,6 +183,21 @@
           <button id="btn-do-import" class="btn btn-primary" data-i18n="import.action">导入</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- 设置 -->
+  <div class="modal-backdrop" id="settings-modal" hidden>
+    <div class="modal modal-settings">
+      <div class="modal-head">
+        <h3 data-i18n="settings.title">设置</h3>
+        <button class="icon-btn modal-x" data-close></button>
+      </div>
+      <section class="set-section">
+        <h4 data-i18n="settings.section.ai">AI 修改</h4>
+        <p class="modal-sub" data-i18n="settings.ai.sub">Clay 调用你电脑上已安装、已登录的 AI 编程工具来修改选中的元素，不保存任何密钥。</p>
+        <div id="settings-ai"></div>
+      </section>
     </div>
   </div>
 

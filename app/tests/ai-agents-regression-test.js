@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const {
-  createAiAgents, ADAPTERS, extractJsonObject, parseJsonEnvelope, parseJsonLines,
+  createAiAgents, sanitizeSettings, ADAPTERS, extractJsonObject, parseJsonEnvelope, parseJsonLines,
 } = require('../ai-agents');
 
 const PATCH = { summary: '标题改大', edits: [{ element: 1, html: null, styles: [{ selector: '@self', declarations: [{ property: 'font-size', value: '40px' }] }], insertBefore: null, insertAfter: null }] };
@@ -45,7 +45,9 @@ async function main() {
 
   if (process.platform === 'win32') {
     const agents = createAiAgents({});
-    assert.deepStrictEqual(await agents.detect(), { supported: false, agents: [] });
+    const d = await agents.detect();
+    assert.strictEqual(d.supported, false);
+    assert.deepStrictEqual(d.agents, []);
     console.log('ai-agents: parsing ok (process tests skipped on Windows)');
     return;
   }
@@ -77,6 +79,7 @@ process.stdin.on('end', () => {
 });`);
   writeScript(bin, 'gemini', `
 const args = process.argv.slice(2);
+if (process.env.GEMINI_CLI_TRUST_WORKSPACE !== 'true') process.exit(6);
 if (!args[args.indexOf('-p') + 1].includes('USER-REQUEST')) process.exit(4);
 process.stdout.write(JSON.stringify({ response: '\`\`\`json\\n' + ${patchJson} + '\\n\`\`\`', stats: {} }));`);
   writeScript(bin, 'grok', `process.stdout.write(JSON.stringify({ result: ${patchJson} }));`);
@@ -131,9 +134,63 @@ process.stdout.write(JSON.stringify({ type: 'session.resume_hint' }) + '\\n');`)
 
   // 商店版:整体不可用
   const store = createAiAgents({ isStoreBuild: true, env });
-  assert.deepStrictEqual(await store.detect(), { supported: false, agents: [] });
+  const storeDetect = await store.detect();
+  assert.strictEqual(storeDetect.supported, false);
+  assert.deepStrictEqual(storeDetect.agents, []);
   assert.strictEqual((await store.run('claude', 'x')).error, 'unsupported');
 
+  // ── 设置:白名单、范围、持久化、自定义路径只接受对应命令名 ──
+  assert.deepStrictEqual(sanitizeSettings({ preferred: 'nope', timeoutSec: 5, paths: { claude: 'relative/claude', x: '/a' } }),
+    { preferred: '', timeoutSec: 30, paths: {} });
+  assert.strictEqual(sanitizeSettings({ timeoutSec: 99999 }).timeoutSec, 600);
+  const settingsFile = path.join(tmp, 'cfg', 'ai-settings.json');
+  const altDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clay-ai-alt-'));
+  writeScript(altDir, 'claude', `
+if (process.argv[2] === '--version') { console.log('1.2.3 (alt)'); process.exit(0); }
+let input = ''; process.stdin.on('data', (c) => { input += c; });
+process.stdin.on('end', () => process.stdout.write(JSON.stringify({ structured_output: { summary: 'alt', edits: [] } })));`);
+  const conf = createAiAgents({ env, skipLoginShell: true, tmpDir: tmp, settingsFile });
+  let res = conf.setSettings({ preferred: 'codex', timeoutSec: 45, paths: { claude: path.join(altDir, 'claude'), codex: '/bin/sh' } });
+  assert.strictEqual(res.ok, true);
+  assert.deepStrictEqual(res.rejected, ['codex']);
+  assert.deepStrictEqual(res.settings, { preferred: 'codex', timeoutSec: 45, paths: { claude: path.join(altDir, 'claude') } });
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(settingsFile, 'utf8')), res.settings);
+  const reloaded = createAiAgents({ env, skipLoginShell: true, tmpDir: tmp, settingsFile });
+  assert.deepStrictEqual(reloaded.getSettings(), res.settings);
+  const d2 = await reloaded.detect();
+  const claudeRow = d2.agents.find((a) => a.id === 'claude');
+  assert.deepStrictEqual([claudeRow.path, claudeRow.custom, claudeRow.version], [path.join(altDir, 'claude'), true, '1.2.3 (alt)']);
+  assert.strictEqual(d2.settings.preferred, 'codex');
+  assert.deepStrictEqual(await reloaded.test('claude'), { status: 'ready' });
+  // 快速检测:不跑 --version;版本号按 agent 单独取
+  const quickDetect = await reloaded.detect({ versions: false });
+  assert.strictEqual(quickDetect.agents.find((a) => a.id === 'claude').version, '');
+  assert.strictEqual(quickDetect.agents.find((a) => a.id === 'claude').available, true);
+  assert.strictEqual(await reloaded.version('claude'), '1.2.3 (alt)');
+  assert.strictEqual(await reloaded.version('kimi-nope'), '');
+  res = reloaded.setSettings({ paths: { claude: '' } });
+  assert.deepStrictEqual(res.settings.paths, {});
+  assert.strictEqual((await reloaded.detect()).agents.find((a) => a.id === 'claude').path, path.join(bin, 'claude'));
+
+  // ── 并行:两个各要 ~800ms 的 agent 同时测试,总耗时接近最慢的那个而不是相加 ──
+  const slow = `setTimeout(() => process.stdout.write(JSON.stringify({ result: JSON.stringify({ summary: 'ok', edits: [] }) })), 800);`;
+  writeScript(bin, 'gemini', slow);
+  writeScript(bin, 'grok', slow);
+  const t0 = Date.now();
+  const both = await Promise.all([reloaded.test('gemini'), reloaded.test('cursor')]);
+  assert.deepStrictEqual(both, [{ status: 'ready' }, { status: 'ready' }]);
+  assert.ok(Date.now() - t0 < 1500, 'tests run in parallel: ' + (Date.now() - t0) + 'ms');
+
+  // ── 测试连接的状态分类 ──
+  writeScript(bin, 'gemini', `process.stdout.write(JSON.stringify({ error: { message: 'Please set an Auth method: login with Google or GEMINI_API_KEY' } })); process.exit(1);`);
+  assert.strictEqual((await reloaded.test('gemini')).status, 'auth');
+  writeScript(bin, 'gemini', `process.stderr.write('segfault\\n'); process.exit(2);`);
+  const broken = await reloaded.test('gemini');
+  assert.strictEqual(broken.status, 'error');
+  assert.match(broken.detail, /segfault/);
+  assert.strictEqual((await empty.test('claude')).status, 'missing');
+
+  fs.rmSync(altDir, { recursive: true, force: true });
   fs.rmSync(bin, { recursive: true, force: true });
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log('ai-agents regression: all checks passed');

@@ -58,7 +58,11 @@ contextBridge.exposeInMainWorld('clay', {
     ipcRenderer.on('clay:run-state', handler);
     return () => ipcRenderer.removeListener('clay:run-state', handler);
   },
-  aiAgents: () => ipcRenderer.invoke('clay:ai-agents'),
+  aiAgents: (refresh) => ipcRenderer.invoke('clay:ai-agents', refresh === true),
+  aiTest: (agentId) => ipcRenderer.invoke('clay:ai-test', agentId),
+  aiVersion: (agentId) => ipcRenderer.invoke('clay:ai-version', agentId),
+  aiSettings: (partial) => ipcRenderer.invoke('clay:ai-settings', partial),
+  aiPickBinary: () => ipcRenderer.invoke('clay:ai-pick-binary'),
   aiRun: (agentId, prompt, requestId) => ipcRenderer.invoke('clay:ai-run', agentId, prompt, requestId),
   aiCancel: (requestId) => ipcRenderer.invoke('clay:ai-cancel', requestId),
   confirm: (opts) => ipcRenderer.invoke('clay:confirm', opts),

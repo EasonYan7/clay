@@ -993,11 +993,16 @@
       return aiState.loading;
     }
     aiState.loading = window.clay.aiAgents().then((res) => {
-      aiState.agents = res && res.supported ? (res.agents || []) : [];
-      aiState.supported = !!(res && res.supported);
+      applyAiDetect(res);
       return aiState.agents;
     }).catch(() => { aiState.agents = []; return []; });
     return aiState.loading;
+  }
+
+  function applyAiDetect(res) {
+    aiState.agents = res && res.supported ? (res.agents || []) : [];
+    aiState.supported = !!(res && res.supported);
+    if (res && res.settings) aiState.settings = res.settings;
   }
 
   function aiAgentsAvailable() {
@@ -1051,6 +1056,7 @@
       comp.set('toolbar', tb.slice());
     };
     ed.on('component:selected', addButton);
+    ed.on('component:selected component:deselected component:toggled', scheduleSelectionLayer);
     // 探测是异步的(要问一次登录 shell):探测完成时已选中的元素补上按钮
     loadAiAgents().then(() => addButton(ed.getSelected()));
     // 选中别的元素时弹层收起;进行中的任务继续跑,画布上的覆盖框标着它。
@@ -1066,7 +1072,9 @@
     pop.innerHTML =
       '<div class="ai-head">' + window.icon('sparkle', 14) + '<span class="ai-title"></span>' +
         '<select class="ai-agent"></select>' +
+        '<button class="ai-gear" type="button">' + window.icon('gear', 13) + '</button>' +
         '<button class="ai-x" type="button">' + window.icon('close', 12) + '</button></div>' +
+      '<div class="ai-chips" hidden></div>' +
       '<textarea class="ai-input" rows="3"></textarea>' +
       '<div class="ai-msg" hidden></div>' +
       '<div class="ai-foot"><span class="ai-hint"></span>' +
@@ -1081,6 +1089,8 @@
     pop.querySelector('.ai-cancel').textContent = t('ai.cancel');
     pop.querySelector('.ai-x').title = t('ai.close');
     pop.querySelector('.ai-x').onclick = () => closeAiPopover();
+    pop.querySelector('.ai-gear').title = t('settings.ai.open');
+    pop.querySelector('.ai-gear').onclick = () => { closeAiPopover(); openSettings(); };
     pop.querySelector('.ai-cancel').onclick = () => cancelAiRun(aiState.comps);
     pop.querySelector('.ai-go').onclick = () => submitAiEdit();
     pop.querySelector('.ai-agent').onchange = (e) => {
@@ -1126,9 +1136,12 @@
       o.textContent = a.label;
       select.appendChild(o);
     });
+    // 默认 agent:设置里的首选 → 上次用过的 → 列表第一个
     let saved = '';
     try { saved = localStorage.getItem(AI_AGENT_KEY) || ''; } catch (e) { /* ignore */ }
-    if (agents.some((a) => a.id === saved)) select.value = saved;
+    const preferred = aiState.settings && aiState.settings.preferred;
+    if (preferred && agents.some((a) => a.id === preferred)) select.value = preferred;
+    else if (agents.some((a) => a.id === saved)) select.value = saved;
     select.hidden = agents.length < 1;
     pop.querySelector('.ai-input').disabled = !agents.length;
     pop.querySelector('.ai-go').disabled = !agents.length;
@@ -1147,11 +1160,34 @@
     const input = pop.querySelector('.ai-input');
     pop.querySelector('.ai-title').textContent = comps.length > 1
       ? t('ai.titleMulti', { n: comps.length }) : t('toolbarTip.ai');
+    // 多选时列出编号 ↔ 元素,和画布上的角标、发给 AI 的编号是同一套
+    const chips = pop.querySelector('.ai-chips');
+    chips.replaceChildren();
+    chips.hidden = comps.length < 2;
+    if (comps.length > 1) {
+      comps.forEach((c, i) => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'ai-chip';
+        chip.innerHTML = '<b></b><span></span>';
+        chip.querySelector('b').textContent = String(i + 1);
+        chip.querySelector('span').textContent = compName(c);
+        chip.onmouseenter = () => highlightSelectionNumber(i + 1, true);
+        chip.onmouseleave = () => highlightSelectionNumber(i + 1, false);
+        chips.appendChild(chip);
+      });
+      const tip = document.createElement('span');
+      tip.className = 'ai-chips-tip';
+      tip.textContent = t('ai.numberHint');
+      chips.appendChild(tip);
+    }
     if (!aiAgentsAvailable().length) {
       setAiBusy(false);
       setAiMessage(t('ai.noAgents'), true);
       return;
     }
+    // 自定义输入框占位:多选时提示可以用编号指代
+    input.placeholder = comps.length > 1 ? t('ai.placeholderMulti') : t('ai.placeholder');
     if (job) {
       input.value = job.instruction;
       setAiBusy(true, job.agentLabel);
@@ -1336,6 +1372,301 @@
   }
 
   window.addEventListener('resize', positionAiPopover);
+
+  /* ── 多选编号 ─────────────────────────────
+   * GrapesJS 多选时只有最后一个元素带工具条,别的元素很难看出选中了。
+   * 这里给每个选中元素画描边 + 编号角标(1、2、3…),顺序和发给 AI 的编号一致。
+   * 和 AI 覆盖框一样放在主文档,不碰画布 DOM。 */
+  const selLayer = { el: null, raf: 0 };
+  function scheduleSelectionLayer() {
+    if (selLayer.raf) return;
+    selLayer.raf = requestAnimationFrame(() => { selLayer.raf = 0; renderSelectionLayer(); });
+  }
+  function selectionNumbers() {
+    if (!editor || previewing || running) return [];
+    const comps = aiTargets(editor);
+    return comps.length > 1 ? comps : [];
+  }
+  function renderSelectionLayer() {
+    if (!selLayer.el) {
+      const layer = document.createElement('div');
+      layer.id = 'sel-num-layer';
+      document.body.appendChild(layer);
+      selLayer.el = layer;
+    }
+    const layer = selLayer.el;
+    const frame = document.querySelector('.gjs-frame');
+    const comps = selectionNumbers();
+    const live = comps.map((c, i) => ({ n: i + 1, el: c.getEl && c.getEl() })).filter((x) => x.el && x.el.isConnected);
+    layer.hidden = !live.length || !frame;
+    if (layer.hidden) {
+      layer.replaceChildren();
+      // 预览 / 运行中暂时不画,但多选还在:继续跟着,退出后自动恢复
+      if (editor && (previewing || running) && aiTargets(editor).length > 1) scheduleSelectionLayer();
+      return;
+    }
+    const fr = frame.getBoundingClientRect();
+    Object.assign(layer.style, { left: fr.left + 'px', top: fr.top + 'px', width: fr.width + 'px', height: fr.height + 'px' });
+    while (layer.children.length > live.length) layer.lastChild.remove();
+    while (layer.children.length < live.length) {
+      const box = document.createElement('div');
+      box.className = 'sel-num-box';
+      const tag = document.createElement('span');
+      tag.className = 'sel-num-tag';
+      box.appendChild(tag);
+      layer.appendChild(box);
+    }
+    live.forEach((x, i) => {
+      const box = layer.children[i];
+      const r = x.el.getBoundingClientRect();
+      Object.assign(box.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+      box.dataset.n = String(x.n);
+      box.classList.toggle('inside', r.top < 18);   // 贴着画布顶边时角标放进框内
+      box.querySelector('.sel-num-tag').textContent = String(x.n);
+    });
+    // 画布会滚动、元素会被修改挤动:多选期间每帧跟一次位置
+    scheduleSelectionLayer();
+  }
+  function highlightSelectionNumber(n, on) {
+    if (!selLayer.el) return;
+    const box = selLayer.el.querySelector('.sel-num-box[data-n="' + n + '"]');
+    if (box) box.classList.toggle('hot', !!on);
+  }
+
+  /* ── 设置 ─────────────────────────────
+   * 目前只有 AI 一节:本机 agent 的状态(已就绪 / 未登录 / 未安装 / 版本)、测试连接、
+   * 首选 agent、超时、自定义可执行文件路径、重新检测。设置存在主进程 userData/ai-settings.json。 */
+  const settingsState = { tests: new Map(), versions: new Map(), busy: false, autoTested: false };
+
+  function aiStatusOf(agent) {
+    const test = settingsState.tests.get(agent.id);
+    if (!agent.available) return { key: 'missing', text: t('settings.ai.status.missing') };
+    if (test && test.status === 'testing') return { key: 'testing', text: t('settings.ai.status.testing') };
+    if (test && test.status === 'ready') return { key: 'ready', text: t('settings.ai.status.ready') };
+    if (test && test.status === 'auth') return { key: 'auth', text: t('settings.ai.status.auth') };
+    if (test && test.status === 'timeout') return { key: 'error', text: t('settings.ai.status.timeout') };
+    if (test && test.status === 'error') return { key: 'error', text: t('settings.ai.status.error') };
+    return { key: 'installed', text: t('settings.ai.status.installed') };
+  }
+
+  async function openSettings() {
+    openModal('#settings-modal');
+    renderSettings();
+    if (window.clay && window.clay.aiAgents) {
+      await loadAiAgents();
+      renderSettings();
+      fillAiVersions();
+      // 本次启动第一次打开设置:所有已安装的 agent 同时测一遍,每行结果先到先显示
+      if (!settingsState.autoTested) { settingsState.autoTested = true; testAllAiAgents(); }
+    }
+  }
+
+  /* 版本号:每个 agent 单独、同时去问,谁先回来先显示。 */
+  function fillAiVersions() {
+    if (!(window.clay && window.clay.aiVersion)) return;
+    aiAgentsAvailable().forEach((a) => {
+      if (a.version || settingsState.versions.has(a.id)) return;
+      window.clay.aiVersion(a.id).then((v) => {
+        settingsState.versions.set(a.id, v || '');
+        refreshAgentRow(a.id);
+      }).catch(() => { settingsState.versions.set(a.id, ''); refreshAgentRow(a.id); });
+    });
+  }
+
+  function testAllAiAgents() {
+    aiAgentsAvailable().forEach((a) => {
+      if ((settingsState.tests.get(a.id) || {}).status !== 'testing') testAiAgent(a.id);
+    });
+  }
+
+  function renderSettings() {
+    const mount = $('#settings-ai');
+    if (!mount) return;
+    mount.replaceChildren();
+    if (!(window.clay && window.clay.aiAgents) || (aiState.agents && !aiState.supported)) {
+      const p = document.createElement('p');
+      p.className = 'set-note';
+      p.textContent = t('settings.ai.unsupported');
+      mount.appendChild(p);
+      return;
+    }
+    if (!aiState.agents) {
+      const p = document.createElement('p');
+      p.className = 'set-note';
+      p.textContent = t('settings.ai.detecting');
+      mount.appendChild(p);
+      return;
+    }
+    const settings = aiState.settings || { preferred: '', timeoutSec: 180, paths: {} };
+    const available = aiAgentsAvailable();
+
+    // 首选 agent + 超时
+    const prefs = document.createElement('div');
+    prefs.className = 'set-grid';
+    prefs.innerHTML =
+      '<label for="set-ai-preferred"></label><select id="set-ai-preferred"></select>' +
+      '<label for="set-ai-timeout"></label><div class="set-inline"><input id="set-ai-timeout" type="number" min="30" max="600" step="10"><span></span></div>';
+    prefs.children[0].textContent = t('settings.ai.preferred');
+    prefs.children[2].textContent = t('settings.ai.timeout');
+    prefs.querySelector('.set-inline span').textContent = t('settings.ai.seconds');
+    const sel = prefs.querySelector('#set-ai-preferred');
+    const auto = document.createElement('option');
+    auto.value = '';
+    auto.textContent = t('settings.ai.preferredAuto');
+    sel.appendChild(auto);
+    available.forEach((a) => {
+      const o = document.createElement('option');
+      o.value = a.id;
+      o.textContent = a.label;
+      sel.appendChild(o);
+    });
+    sel.value = available.some((a) => a.id === settings.preferred) ? settings.preferred : '';
+    sel.onchange = () => saveAiSettings({ preferred: sel.value });
+    const timeout = prefs.querySelector('#set-ai-timeout');
+    timeout.value = String(settings.timeoutSec || 180);
+    timeout.onchange = () => saveAiSettings({ timeoutSec: Number(timeout.value) });
+    mount.appendChild(prefs);
+
+    // agent 列表
+    const head = document.createElement('div');
+    head.className = 'set-row-head';
+    head.innerHTML = '<span></span><div class="set-head-actions"><button type="button" class="btn btn-soft btn-sm" id="set-ai-test-all"></button>' +
+      '<button type="button" class="btn btn-soft btn-sm" id="set-ai-refresh"></button></div>';
+    head.querySelector('span').textContent = t('settings.ai.agents');
+    const testAll = head.querySelector('#set-ai-test-all');
+    testAll.textContent = t('settings.ai.testAll');
+    testAll.hidden = !available.length;
+    testAll.disabled = settingsState.busy || available.some((x) => (settingsState.tests.get(x.id) || {}).status === 'testing');
+    testAll.onclick = () => testAllAiAgents();
+    const refresh = head.querySelector('#set-ai-refresh');
+    refresh.textContent = settingsState.busy ? t('settings.ai.refreshing') : t('settings.ai.refresh');
+    refresh.disabled = settingsState.busy;
+    refresh.onclick = () => refreshAiAgents();
+    mount.appendChild(head);
+
+    const list = document.createElement('div');
+    list.className = 'set-agents';
+    (aiState.agents || []).forEach((a) => list.appendChild(buildAgentRow(a)));
+    mount.appendChild(list);
+
+    const how = document.createElement('p');
+    how.className = 'set-note';
+    how.textContent = t('settings.ai.how');
+    mount.appendChild(how);
+  }
+
+  function buildAgentRow(a) {
+    const st = aiStatusOf(a);
+    const test = settingsState.tests.get(a.id);
+    const row = document.createElement('div');
+    row.className = 'set-agent';
+    row.dataset.agent = a.id;
+    row.innerHTML =
+      '<div class="set-agent-main"><span class="set-dot"></span><b></b><span class="set-ver"></span>' +
+        '<span class="set-status"></span></div>' +
+      '<div class="set-agent-path"></div>' +
+      '<div class="set-agent-detail" hidden></div>' +
+      '<div class="set-agent-actions">' +
+        '<button type="button" class="btn btn-soft btn-sm set-test"></button>' +
+        '<button type="button" class="btn btn-soft btn-sm set-pick"></button>' +
+        '<button type="button" class="btn btn-soft btn-sm set-clear" hidden></button></div>';
+    row.querySelector('.set-dot').className = 'set-dot ' + st.key;
+    row.querySelector('b').textContent = a.label;
+    const ver = a.version || settingsState.versions.get(a.id);
+    row.querySelector('.set-ver').textContent = a.available ? (ver === undefined ? '…' : ver) : '';
+    row.querySelector('.set-status').textContent = st.text;
+    row.querySelector('.set-status').className = 'set-status ' + st.key;
+    row.querySelector('.set-agent-path').textContent = a.path
+      ? (a.custom ? t('settings.ai.customPath', { path: a.path }) : a.path)
+      : t('settings.ai.notFound');
+    row.querySelector('.set-agent-path').classList.toggle('none', !a.path);
+    const detail = row.querySelector('.set-agent-detail');
+    const hint = st.key === 'auth' ? t('settings.ai.authHint', { agent: a.label })
+      : aiShortDetail(test && test.detail);
+    if (hint) { detail.hidden = false; detail.textContent = hint; }
+    const testBtn = row.querySelector('.set-test');
+    testBtn.textContent = t('settings.ai.test');
+    testBtn.hidden = !a.available;
+    testBtn.disabled = st.key === 'testing';
+    testBtn.onclick = () => testAiAgent(a.id);
+    const pick = row.querySelector('.set-pick');
+    pick.textContent = t('settings.ai.pick');
+    pick.onclick = () => pickAiBinary(a.id);
+    const clear = row.querySelector('.set-clear');
+    clear.textContent = t('settings.ai.clearPath');
+    clear.hidden = !a.custom;
+    clear.onclick = () => saveAiSettings({ paths: { [a.id]: '' } }, true);
+    return row;
+  }
+
+  function refreshAgentRow(id) {
+    const old = document.querySelector('#settings-ai .set-agent[data-agent="' + id + '"]');
+    const a = (aiState.agents || []).find((x) => x.id === id);
+    if (old && a) old.replaceWith(buildAgentRow(a));
+    const all = document.querySelector('#set-ai-test-all');
+    if (all) all.disabled = aiAgentsAvailable().some((x) => (settingsState.tests.get(x.id) || {}).status === 'testing');
+  }
+
+  /* CLI 的报错常带整段 Node 调用栈:只留说明文字,去掉 "at ..." 行和通用前缀。 */
+  function aiShortDetail(text) {
+    if (!text) return '';
+    const lines = String(text).split(/\r?\n/).map((l) => l.trim())
+      .filter((l) => l && !/^at\s/.test(l) && !/^[{}\[\]]+,?$/.test(l));
+    const msg = lines.join(' ').replace(/^An unexpected critical error occurred:\s*/i, '').replace(/^\w*Error:\s*/, '');
+    return msg.length > 280 ? msg.slice(0, 280) + '…' : msg;
+  }
+
+  async function saveAiSettings(partial, redetect) {
+    if (!(window.clay && window.clay.aiSettings)) return;
+    let res = null;
+    try { res = await window.clay.aiSettings(partial); } catch (e) { res = null; }
+    if (res && res.settings) aiState.settings = res.settings;
+    if (res && res.rejected && res.rejected.length) toast(t('settings.ai.badPath'));
+    if (redetect) await refreshAiAgents();
+    else renderSettings();
+  }
+
+  async function refreshAiAgents() {
+    if (!(window.clay && window.clay.aiAgents) || settingsState.busy) return;
+    settingsState.busy = true;
+    renderSettings();
+    // 路径查找通常只要几十毫秒:按钮至少保持“检测中…”一小会,再给一条结果提示,否则看起来像没反应
+    const minShown = new Promise((r) => setTimeout(r, 600));
+    try {
+      const res = await window.clay.aiAgents(true);
+      await minShown;
+      applyAiDetect(res);
+      aiState.loading = Promise.resolve(aiState.agents);
+      settingsState.tests.clear();
+      settingsState.versions.clear();
+    } catch (e) { /* 保留旧结果 */ }
+    settingsState.busy = false;
+    renderSettings();
+    fillAiVersions();
+    testAllAiAgents();
+    const found = aiAgentsAvailable().length;
+    toast(found ? t('settings.ai.redetected', { n: found }) : t('settings.ai.redetectedNone'));
+    if (editor) {
+      const sel = editor.getSelected();
+      if (sel) editor.trigger('component:selected', sel);   // 新装好的 agent:给当前元素补上 AI 按钮
+    }
+  }
+
+  async function testAiAgent(id) {
+    if (!(window.clay && window.clay.aiTest)) return;
+    settingsState.tests.set(id, { status: 'testing' });
+    refreshAgentRow(id);
+    let res;
+    try { res = await window.clay.aiTest(id); } catch (e) { res = { status: 'error', detail: String(e && e.message || e) }; }
+    settingsState.tests.set(id, res || { status: 'error' });
+    refreshAgentRow(id);
+  }
+
+  async function pickAiBinary(id) {
+    if (!(window.clay && window.clay.aiPickBinary)) return;
+    const p = await window.clay.aiPickBinary();
+    if (p) await saveAiSettings({ paths: { [id]: p } }, true);
+  }
 
   // 给占位文案起个贴切的词
   function baseTextName(tag) {
@@ -3603,6 +3934,7 @@
     $('.empty-mark').innerHTML = window.brandMark(48, 24);
     $$('#device-seg .seg-item').forEach((b) => { b.innerHTML = I(b.dataset.device, 15); });
     set('#btn-undo', 'undo'); set('#btn-redo', 'redo'); set('#btn-preview', 'eye');
+    set('#btn-settings', 'gear', 15);
     set('#btn-run .btn-ic', 'play', 13);
     set('#btn-run-back', 'back', 14); set('#btn-run-forward', 'forward', 14);
     set('#btn-run-reload', 'reload', 14); set('#btn-run-home', 'home', 14);
@@ -3631,6 +3963,7 @@
     $('#btn-newtab').onclick = openFilePicker;
     $('#btn-empty-import').onclick = openFilePicker;
     $('#btn-paste-code').onclick = () => openModal('#import-modal');
+    $('#btn-settings').onclick = () => openSettings();
     $$('[data-close]').forEach((b) => { b.onclick = () => b.closest('.modal-backdrop').hidden = true; });
     $$('[data-sample]').forEach((b) => {
       b.onclick = () => {
@@ -3719,12 +4052,13 @@
         if (action === 'save-as') saveAsCopy();
         if (action === 'export-pdf') exportPdf();
         if (action === 'copy-code') copyCode();
+        if (action === 'settings') openSettings();
       });
     }
   }
 
   // 调试句柄(自动化验证用,和 __clayEditor 一个性质):不参与任何用户路径
-  window.__clay = { startRun, stopRun, isRunning: () => running, runImport, getDocs: () => docs, getRecents: () => recents, getActiveDocId: () => activeDocId, getWorkspaceState: () => ({ status: workspaceStatus, writable: workspaceWritable, restored }), saveToSource, saveAsCopy, exportPdf, copyCode, closeDoc, activateDoc, goHome, jumpHistory, renderHistory, renderHome, openRecent };
+  window.__clay = { openSettings, startRun, stopRun, isRunning: () => running, runImport, getDocs: () => docs, getRecents: () => recents, getActiveDocId: () => activeDocId, getWorkspaceState: () => ({ status: workspaceStatus, writable: workspaceWritable, restored }), saveToSource, saveAsCopy, exportPdf, copyCode, closeDoc, activateDoc, goHome, jumpHistory, renderHistory, renderHome, openRecent };
 
   // 样式面板和 GrapesJS 内部标签只在初始化时生成。切换语言前先落盘当前画布，
   // 再轻量重载渲染层，让所有静态与动态文案一次性使用同一语言。
