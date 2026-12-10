@@ -82,7 +82,7 @@ async function run() {
     const fresh = createSandboxFolders({ dataDirectory: () => path.join(root, 'fresh'), startAccess: () => () => {} });
     assert.equal(fresh.hasAnyFolder(), false);
     assert.equal(await fresh.addFolder(async () => ({ canceled: true })), null);
-    assert.equal(await fresh.addFolder(async () => ({ filePaths: [other], bookmarks: ['other-bookmark'] })), other);
+    assert.equal(await fresh.addFolder(async () => ({ filePaths: [other], bookmarks: ['other-bookmark'] })), fs.realpathSync.native(other));
     assert.equal(fresh.hasAnyFolder(), true);
     assert.equal(fresh.hasAccess(other), true);
     reopened.release();
