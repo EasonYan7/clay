@@ -39,18 +39,28 @@
       'aria-hidden="true">' + (P[name] || '') + '</svg>';
   };
 
-  /* 品牌标记:与 .app 图标同一套几何(陶土 C,终端斜切)。
+  /* 品牌标记:app/build/icon.svg 的简化版(浅色底、叠层页面卡片、白色 C、AI 星芒)。
    * id 必须唯一,同页多处使用时渐变才不会互相覆盖。 */
   let markSeq = 0;
   window.brandMark = function (size, radius) {
     const id = 'clayg' + (++markSeq);
     const r = radius === undefined ? 24 : radius;
+    const star = (x, y, s) => 'M' + x + ' ' + (y - s) + ' C' + (x + s * .14) + ' ' + (y - s * .14) + ' ' + (x + s * .14) + ' ' + (y - s * .14) + ' ' + (x + s) + ' ' + y +
+      ' C' + (x + s * .14) + ' ' + (y + s * .14) + ' ' + (x + s * .14) + ' ' + (y + s * .14) + ' ' + x + ' ' + (y + s) +
+      ' C' + (x - s * .14) + ' ' + (y + s * .14) + ' ' + (x - s * .14) + ' ' + (y + s * .14) + ' ' + (x - s) + ' ' + y +
+      ' C' + (x - s * .14) + ' ' + (y - s * .14) + ' ' + (x - s * .14) + ' ' + (y - s * .14) + ' ' + x + ' ' + (y - s) + ' Z';
     return '<svg width="' + size + '" height="' + size + '" viewBox="0 0 100 100" aria-hidden="true">' +
-      '<defs><linearGradient id="' + id + '" x1="0" y1="0" x2="1" y2="1">' +
-      '<stop offset="0" stop-color="#8c66ff"/><stop offset=".5" stop-color="#7c5cff"/>' +
-      '<stop offset="1" stop-color="#b64cff"/></linearGradient></defs>' +
-      '<rect width="100" height="100" rx="' + r + '" fill="url(#' + id + ')"/>' +
-      '<path d="M69 34 A22 22 0 1 0 69 66 L58 57 A11 11 0 1 1 58 43 Z" fill="#fff"/>' +
+      '<defs><linearGradient id="' + id + 'b" x1="0" y1="0" x2="0" y2="1">' +
+      '<stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#ece8fb"/></linearGradient>' +
+      '<linearGradient id="' + id + '" x1="0" y1="0" x2=".6" y2="1">' +
+      '<stop offset="0" stop-color="#9f82ff"/><stop offset="1" stop-color="#5126ec"/></linearGradient></defs>' +
+      '<rect width="100" height="100" rx="' + r + '" fill="url(#' + id + 'b)"/>' +
+      '<rect x="31" y="22" width="44" height="58" rx="8" fill="#d6ccff" transform="rotate(9 53 51)"/>' +
+      '<rect x="26" y="25" width="44" height="58" rx="8" fill="#b9a6ff" transform="rotate(4 48 54)"/>' +
+      '<rect x="20" y="28" width="46" height="59" rx="8" fill="url(#' + id + ')"/>' +
+      '<path d="M53.5 49 A12.5 12.5 0 1 0 53.5 66" fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round"/>' +
+      '<path d="' + star(70, 27, 15) + '" fill="#6d4aff" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke"/>' +
+      '<path d="' + star(85, 49, 5) + '" fill="#8f75ff"/>' +
       '</svg>';
   };
 })();

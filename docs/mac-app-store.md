@@ -71,7 +71,7 @@ Open a local HTML file or paste code to start. Clay runs locally, needs no accou
 - 关键词用英文逗号分隔、不加空格，不重复名称、副标题和分类里的词，英文最重要的词放最前。不写其他产品名，也不写 Clay 没有的功能，如模板、海报、建站工具。
 - 分类用 Developer Tools。支持地址使用 [Clay Issues](https://github.com/EasonYan7/clay/issues)。
 - 商店版的「Clay → 隐私政策」打开内置政策。App Store Connect 的隐私政策地址使用已发布的[Clay Privacy Policy](https://gist.github.com/EasonYan7/9115739953cbbb296c603f661555f40b)。
-- 截图用 [app-store-20261203](marketing/app-store-20261203/)：中英文各 9 张 2880 × 1800，按文件名顺序上传到对应本地化；English (U.K.) 用英文版。从 `app/` 运行 `./node_modules/.bin/electron ../scripts/marketing-assets/build-app-store.js` 可按当前界面重新生成。审核可以直接打开内置示例，也可以用自带的 HTML 文件验证编辑、保存和 PDF 导出。应用无需登录。
+- 截图用 [app-store-20261210](marketing/app-store-20261210/)：中英文各 10 张 2880 × 1800（第 2 张为 0.2.0 新增的 AI 修改），按文件名顺序上传到对应本地化；English (U.K.) 用英文版。在 Mac 上从 `app/` 运行 `./node_modules/.bin/electron ../scripts/marketing-assets/build-app-store.js` 可按当前界面重新生成；缺少 `scripts/readme-assets/audit-features.js` 时加 `--reuse ../docs/marketing/app-store-20261203`，第 6–8 张沿用上一版。Linux 缺少系统字体，生成的截图与 Mac 不一致。审核可以直接打开内置示例，也可以用自带的 HTML 文件验证编辑、保存和 PDF 导出。应用无需登录。
 
 ## 第三方内容核查
 
