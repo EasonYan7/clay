@@ -375,10 +375,12 @@ function createAiAgents(options) {
     });
   }
 
-  /* refresh:重新问一次登录 shell(用户刚装好某个 agent 时用)。 */
+  /* refresh:重新问一次登录 shell(用户刚装好某个 agent 时用)。
+   * versions:false 时只找路径(毫秒级),版本号交给 version() 逐个并行补上,界面先到先显示。 */
   async function detect(detectOpts) {
     if (!supported) return { supported: false, agents: [], settings: getSettings() };
     if (detectOpts && detectOpts.refresh) searchPathPromise = null;
+    const withVersions = !(detectOpts && detectOpts.versions === false);
     const agents = await Promise.all(ADAPTERS.map(async (adapter) => {
       const file = await resolveAdapter(adapter);
       return {
@@ -387,17 +389,25 @@ function createAiAgents(options) {
         available: !!file,
         path: file || '',
         custom: !!(file && settings.paths[adapter.id] === file),
-        version: file ? await versionOf(file) : '',
+        version: file && withVersions ? await versionOf(file) : '',
       };
     }));
     return { supported: true, agents, settings: getSettings() };
+  }
+
+  async function version(agentId) {
+    if (!supported) return '';
+    const adapter = ADAPTERS.find((a) => a.id === agentId);
+    if (!adapter) return '';
+    const file = await resolveAdapter(adapter);
+    return file ? versionOf(file) : '';
   }
 
   /* 测试连接:真正跑一次极小的请求,区分“已就绪 / 未登录 / 超时 / 其他错误”。 */
   async function test(agentId) {
     const res = await run(agentId,
       'Connectivity check from Clay. Do not use any tools. Reply with exactly this JSON and nothing else: {"summary":"ok","edits":[]}',
-      'test-' + agentId + '-' + Date.now().toString(36), { timeoutMs: 90000 });
+      'test-' + agentId + '-' + Date.now().toString(36), { timeoutMs: 60000 });
     if (res.ok) return { status: 'ready' };
     if (res.error === 'not-installed') return { status: 'missing' };
     if (res.error === 'timeout') return { status: 'timeout' };
@@ -492,7 +502,7 @@ function createAiAgents(options) {
     running.forEach((child) => { child.__clayCancelled = true; killTree(child); });
   }
 
-  return { detect, run, test, cancel, cancelAll, getSettings, setSettings, supported };
+  return { detect, version, run, test, cancel, cancelAll, getSettings, setSettings, supported };
 }
 
 function killTree(child) {

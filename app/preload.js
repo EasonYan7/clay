@@ -60,6 +60,7 @@ contextBridge.exposeInMainWorld('clay', {
   },
   aiAgents: (refresh) => ipcRenderer.invoke('clay:ai-agents', refresh === true),
   aiTest: (agentId) => ipcRenderer.invoke('clay:ai-test', agentId),
+  aiVersion: (agentId) => ipcRenderer.invoke('clay:ai-version', agentId),
   aiSettings: (partial) => ipcRenderer.invoke('clay:ai-settings', partial),
   aiPickBinary: () => ipcRenderer.invoke('clay:ai-pick-binary'),
   aiRun: (agentId, prompt, requestId) => ipcRenderer.invoke('clay:ai-run', agentId, prompt, requestId),

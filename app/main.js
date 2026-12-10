@@ -1528,7 +1528,13 @@ ipcMain.handle('clay:load-workspace', async (event) => {
 /* 本地 AI agent:只给主窗口主 frame 用。商店版 / Windows 下 detect 返回 supported:false。 */
 ipcMain.handle('clay:ai-agents', async (event, refresh) => {
   if (!isTrustedMainFrameEvent(event)) return { supported: false, agents: [] };
-  return aiAgents.detect({ refresh: refresh === true });
+  // 只找路径,不跑 --version:各家 CLI 冷启动可能要几秒,版本号由 clay:ai-version 并行补
+  return aiAgents.detect({ refresh: refresh === true, versions: false });
+});
+
+ipcMain.handle('clay:ai-version', async (event, agentId) => {
+  if (!isTrustedMainFrameEvent(event) || typeof agentId !== 'string') return '';
+  return aiAgents.version(agentId);
 });
 
 ipcMain.handle('clay:ai-test', async (event, agentId) => {

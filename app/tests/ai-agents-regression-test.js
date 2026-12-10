@@ -161,9 +161,24 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({ structured_o
   assert.deepStrictEqual([claudeRow.path, claudeRow.custom, claudeRow.version], [path.join(altDir, 'claude'), true, '1.2.3 (alt)']);
   assert.strictEqual(d2.settings.preferred, 'codex');
   assert.deepStrictEqual(await reloaded.test('claude'), { status: 'ready' });
+  // 快速检测:不跑 --version;版本号按 agent 单独取
+  const quickDetect = await reloaded.detect({ versions: false });
+  assert.strictEqual(quickDetect.agents.find((a) => a.id === 'claude').version, '');
+  assert.strictEqual(quickDetect.agents.find((a) => a.id === 'claude').available, true);
+  assert.strictEqual(await reloaded.version('claude'), '1.2.3 (alt)');
+  assert.strictEqual(await reloaded.version('kimi-nope'), '');
   res = reloaded.setSettings({ paths: { claude: '' } });
   assert.deepStrictEqual(res.settings.paths, {});
   assert.strictEqual((await reloaded.detect()).agents.find((a) => a.id === 'claude').path, path.join(bin, 'claude'));
+
+  // ── 并行:两个各要 ~800ms 的 agent 同时测试,总耗时接近最慢的那个而不是相加 ──
+  const slow = `setTimeout(() => process.stdout.write(JSON.stringify({ result: JSON.stringify({ summary: 'ok', edits: [] }) })), 800);`;
+  writeScript(bin, 'gemini', slow);
+  writeScript(bin, 'grok', slow);
+  const t0 = Date.now();
+  const both = await Promise.all([reloaded.test('gemini'), reloaded.test('cursor')]);
+  assert.deepStrictEqual(both, [{ status: 'ready' }, { status: 'ready' }]);
+  assert.ok(Date.now() - t0 < 1500, 'tests run in parallel: ' + (Date.now() - t0) + 'ms');
 
   // ── 测试连接的状态分类 ──
   writeScript(bin, 'gemini', `process.stdout.write(JSON.stringify({ error: { message: 'Please set an Auth method: login with Google or GEMINI_API_KEY' } })); process.exit(1);`);

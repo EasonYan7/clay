@@ -1436,7 +1436,7 @@
   /* ── 设置 ─────────────────────────────
    * 目前只有 AI 一节:本机 agent 的状态(已就绪 / 未登录 / 未安装 / 版本)、测试连接、
    * 首选 agent、超时、自定义可执行文件路径、重新检测。设置存在主进程 userData/ai-settings.json。 */
-  const settingsState = { tests: new Map(), busy: false };
+  const settingsState = { tests: new Map(), versions: new Map(), busy: false, autoTested: false };
 
   function aiStatusOf(agent) {
     const test = settingsState.tests.get(agent.id);
@@ -1455,7 +1455,28 @@
     if (window.clay && window.clay.aiAgents) {
       await loadAiAgents();
       renderSettings();
+      fillAiVersions();
+      // 本次启动第一次打开设置:所有已安装的 agent 同时测一遍,每行结果先到先显示
+      if (!settingsState.autoTested) { settingsState.autoTested = true; testAllAiAgents(); }
     }
+  }
+
+  /* 版本号:每个 agent 单独、同时去问,谁先回来先显示。 */
+  function fillAiVersions() {
+    if (!(window.clay && window.clay.aiVersion)) return;
+    aiAgentsAvailable().forEach((a) => {
+      if (a.version || settingsState.versions.has(a.id)) return;
+      window.clay.aiVersion(a.id).then((v) => {
+        settingsState.versions.set(a.id, v || '');
+        refreshAgentRow(a.id);
+      }).catch(() => { settingsState.versions.set(a.id, ''); refreshAgentRow(a.id); });
+    });
+  }
+
+  function testAllAiAgents() {
+    aiAgentsAvailable().forEach((a) => {
+      if ((settingsState.tests.get(a.id) || {}).status !== 'testing') testAiAgent(a.id);
+    });
   }
 
   function renderSettings() {
@@ -1509,8 +1530,14 @@
     // agent 列表
     const head = document.createElement('div');
     head.className = 'set-row-head';
-    head.innerHTML = '<span></span><button type="button" class="btn btn-soft btn-sm" id="set-ai-refresh"></button>';
+    head.innerHTML = '<span></span><div class="set-head-actions"><button type="button" class="btn btn-soft btn-sm" id="set-ai-test-all"></button>' +
+      '<button type="button" class="btn btn-soft btn-sm" id="set-ai-refresh"></button></div>';
     head.querySelector('span').textContent = t('settings.ai.agents');
+    const testAll = head.querySelector('#set-ai-test-all');
+    testAll.textContent = t('settings.ai.testAll');
+    testAll.hidden = !available.length;
+    testAll.disabled = settingsState.busy || available.some((x) => (settingsState.tests.get(x.id) || {}).status === 'testing');
+    testAll.onclick = () => testAllAiAgents();
     const refresh = head.querySelector('#set-ai-refresh');
     refresh.textContent = settingsState.busy ? t('settings.ai.refreshing') : t('settings.ai.refresh');
     refresh.disabled = settingsState.busy;
@@ -1519,54 +1546,65 @@
 
     const list = document.createElement('div');
     list.className = 'set-agents';
-    (aiState.agents || []).forEach((a) => {
-      const st = aiStatusOf(a);
-      const test = settingsState.tests.get(a.id);
-      const row = document.createElement('div');
-      row.className = 'set-agent';
-      row.dataset.agent = a.id;
-      row.innerHTML =
-        '<div class="set-agent-main"><span class="set-dot"></span><b></b><span class="set-ver"></span>' +
-          '<span class="set-status"></span></div>' +
-        '<div class="set-agent-path"></div>' +
-        '<div class="set-agent-detail" hidden></div>' +
-        '<div class="set-agent-actions">' +
-          '<button type="button" class="btn btn-soft btn-sm set-test"></button>' +
-          '<button type="button" class="btn btn-soft btn-sm set-pick"></button>' +
-          '<button type="button" class="btn btn-soft btn-sm set-clear" hidden></button></div>';
-      row.querySelector('.set-dot').className = 'set-dot ' + st.key;
-      row.querySelector('b').textContent = a.label;
-      row.querySelector('.set-ver').textContent = a.version || '';
-      row.querySelector('.set-status').textContent = st.text;
-      row.querySelector('.set-status').className = 'set-status ' + st.key;
-      row.querySelector('.set-agent-path').textContent = a.path
-        ? (a.custom ? t('settings.ai.customPath', { path: a.path }) : a.path)
-        : t('settings.ai.notFound');
-      row.querySelector('.set-agent-path').classList.toggle('none', !a.path);
-      const detail = row.querySelector('.set-agent-detail');
-      const hint = st.key === 'auth' ? t('settings.ai.authHint', { agent: a.label })
-        : (test && test.detail) || '';
-      if (hint) { detail.hidden = false; detail.textContent = hint; }
-      const testBtn = row.querySelector('.set-test');
-      testBtn.textContent = t('settings.ai.test');
-      testBtn.hidden = !a.available;
-      testBtn.disabled = st.key === 'testing';
-      testBtn.onclick = () => testAiAgent(a.id);
-      const pick = row.querySelector('.set-pick');
-      pick.textContent = t('settings.ai.pick');
-      pick.onclick = () => pickAiBinary(a.id);
-      const clear = row.querySelector('.set-clear');
-      clear.textContent = t('settings.ai.clearPath');
-      clear.hidden = !a.custom;
-      clear.onclick = () => saveAiSettings({ paths: { [a.id]: '' } }, true);
-      list.appendChild(row);
-    });
+    (aiState.agents || []).forEach((a) => list.appendChild(buildAgentRow(a)));
     mount.appendChild(list);
 
     const how = document.createElement('p');
     how.className = 'set-note';
     how.textContent = t('settings.ai.how');
     mount.appendChild(how);
+  }
+
+  function buildAgentRow(a) {
+    const st = aiStatusOf(a);
+    const test = settingsState.tests.get(a.id);
+    const row = document.createElement('div');
+    row.className = 'set-agent';
+    row.dataset.agent = a.id;
+    row.innerHTML =
+      '<div class="set-agent-main"><span class="set-dot"></span><b></b><span class="set-ver"></span>' +
+        '<span class="set-status"></span></div>' +
+      '<div class="set-agent-path"></div>' +
+      '<div class="set-agent-detail" hidden></div>' +
+      '<div class="set-agent-actions">' +
+        '<button type="button" class="btn btn-soft btn-sm set-test"></button>' +
+        '<button type="button" class="btn btn-soft btn-sm set-pick"></button>' +
+        '<button type="button" class="btn btn-soft btn-sm set-clear" hidden></button></div>';
+    row.querySelector('.set-dot').className = 'set-dot ' + st.key;
+    row.querySelector('b').textContent = a.label;
+    const ver = a.version || settingsState.versions.get(a.id);
+    row.querySelector('.set-ver').textContent = a.available ? (ver === undefined ? '…' : ver) : '';
+    row.querySelector('.set-status').textContent = st.text;
+    row.querySelector('.set-status').className = 'set-status ' + st.key;
+    row.querySelector('.set-agent-path').textContent = a.path
+      ? (a.custom ? t('settings.ai.customPath', { path: a.path }) : a.path)
+      : t('settings.ai.notFound');
+    row.querySelector('.set-agent-path').classList.toggle('none', !a.path);
+    const detail = row.querySelector('.set-agent-detail');
+    const hint = st.key === 'auth' ? t('settings.ai.authHint', { agent: a.label })
+      : (test && test.detail) || '';
+    if (hint) { detail.hidden = false; detail.textContent = hint; }
+    const testBtn = row.querySelector('.set-test');
+    testBtn.textContent = t('settings.ai.test');
+    testBtn.hidden = !a.available;
+    testBtn.disabled = st.key === 'testing';
+    testBtn.onclick = () => testAiAgent(a.id);
+    const pick = row.querySelector('.set-pick');
+    pick.textContent = t('settings.ai.pick');
+    pick.onclick = () => pickAiBinary(a.id);
+    const clear = row.querySelector('.set-clear');
+    clear.textContent = t('settings.ai.clearPath');
+    clear.hidden = !a.custom;
+    clear.onclick = () => saveAiSettings({ paths: { [a.id]: '' } }, true);
+    return row;
+  }
+
+  function refreshAgentRow(id) {
+    const old = document.querySelector('#settings-ai .set-agent[data-agent="' + id + '"]');
+    const a = (aiState.agents || []).find((x) => x.id === id);
+    if (old && a) old.replaceWith(buildAgentRow(a));
+    const all = document.querySelector('#set-ai-test-all');
+    if (all) all.disabled = aiAgentsAvailable().some((x) => (settingsState.tests.get(x.id) || {}).status === 'testing');
   }
 
   async function saveAiSettings(partial, redetect) {
@@ -1588,9 +1626,12 @@
       applyAiDetect(res);
       aiState.loading = Promise.resolve(aiState.agents);
       settingsState.tests.clear();
+      settingsState.versions.clear();
     } catch (e) { /* 保留旧结果 */ }
     settingsState.busy = false;
     renderSettings();
+    fillAiVersions();
+    testAllAiAgents();
     if (editor) {
       const sel = editor.getSelected();
       if (sel) editor.trigger('component:selected', sel);   // 新装好的 agent:给当前元素补上 AI 按钮
@@ -1600,11 +1641,11 @@
   async function testAiAgent(id) {
     if (!(window.clay && window.clay.aiTest)) return;
     settingsState.tests.set(id, { status: 'testing' });
-    renderSettings();
+    refreshAgentRow(id);
     let res;
     try { res = await window.clay.aiTest(id); } catch (e) { res = { status: 'error', detail: String(e && e.message || e) }; }
     settingsState.tests.set(id, res || { status: 'error' });
-    renderSettings();
+    refreshAgentRow(id);
   }
 
   async function pickAiBinary(id) {

@@ -238,12 +238,11 @@ app.whenReady().then(async () => {
       return r && { status: r.querySelector('.set-status').className.replace('set-status ', ''), ver: r.querySelector('.set-ver').textContent,
         detail: r.querySelector('.set-agent-detail').hidden ? '' : r.querySelector('.set-agent-detail').textContent };
     })()`);
-    assert.deepStrictEqual(await row(), { status: 'installed', ver: '9.9.9 (Claude Code)', detail: '' });
-    assert.strictEqual(await js(`document.querySelector('#settings-ai .set-agent[data-agent="codex"] .set-status').className`), 'set-status missing');
-    await js(`document.querySelector('#settings-ai .set-agent[data-agent="claude"] .set-test').click()`);
+    // 第一次打开设置会自动并行测试所有已安装的 agent;版本号单独并行补上
     let r1 = null;
-    for (let i = 0; i < 50; i++) { r1 = await row(); if (r1.status !== 'testing') break; await wait(100); }
-    assert.strictEqual(r1.status, 'ready', 'test connection succeeds: ' + JSON.stringify(r1));
+    for (let i = 0; i < 50; i++) { r1 = await row(); if (r1.status !== 'testing' && r1.ver !== '…') break; await wait(100); }
+    assert.deepStrictEqual(r1, { status: 'ready', ver: '9.9.9 (Claude Code)', detail: '' }, 'auto test on open: ' + JSON.stringify(r1));
+    assert.strictEqual(await js(`document.querySelector('#settings-ai .set-agent[data-agent="codex"] .set-status').className`), 'set-status missing');
     fs.writeFileSync(path.join(testDir, 'logged-out'), '');
     await js(`document.querySelector('#settings-ai .set-agent[data-agent="claude"] .set-test').click()`);
     for (let i = 0; i < 50; i++) { r1 = await row(); if (r1.status !== 'testing') break; await wait(100); }
