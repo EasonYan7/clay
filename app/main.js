@@ -22,6 +22,10 @@ if (sandboxFolders) app.once('will-quit', () => sandboxFolders.release());
  * 明文只在主进程内存里;拿不到加密能力时只存内存、不落盘。 */
 function createSecretStore(file) {
   const memory = new Map();
+  // 自动化测试可要求只存内存:macOS 上换了 HOME 后首次访问钥匙串会同步弹窗,CI 上无人点击会一直挂住
+  if (process.env.CLAY_USERDATA && process.env.CLAY_TEST_MEMORY_SECRETS === '1') {
+    return { get: (id) => memory.get(id) || null, set: (id, value) => { if (value) memory.set(id, value); else memory.delete(id); } };
+  }
   let cache = null;
   function load() {
     if (cache) return cache;

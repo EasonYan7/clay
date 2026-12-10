@@ -51,6 +51,9 @@ process.env.PATH = binDir + path.delimiter + (process.env.PATH || '');
 process.env.HOME = path.join(testDir, 'home');
 process.env.SHELL = '/bin/false';   // 不读开发机的登录 shell,保证只用假 claude
 process.env.CLAY_USERDATA = path.join(testDir, 'user-data');
+process.env.CLAY_TEST_MEMORY_SECRETS = '1';   // 不碰系统钥匙串(macOS CI 上会弹窗挂住)
+// 兜底:任何一步卡住都在 3 分钟内失败退出,而不是等 CI 30 分钟超时
+setTimeout(() => { process.stderr.write('ai-edit.e2e: timed out after 180s\n'); app.exit(1); }, 180000).unref();
 
 const fixture = `<!doctype html><html><head><style>
   .title{font-size:20px;color:red}
