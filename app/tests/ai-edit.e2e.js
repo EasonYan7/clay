@@ -304,6 +304,20 @@ app.whenReady().then(async () => {
         test: !r.querySelector('.set-test').hidden, clear: !r.querySelector('.set-key-clear').hidden, model: r.querySelector('.set-model').value };
     })()`);
     assert.deepStrictEqual(await dsRow(), { status: 'missing', hint: '', test: false, clear: false, model: 'deepseek-flash' });
+    const typeKey = () => js(`(() => {
+      const input = document.querySelector('#settings-ai .set-agent[data-agent="deepseek"] .set-key');
+      input.value = 'sk-e2e-secret-9f3a';
+      input.dispatchEvent(new Event('input'));
+      document.querySelector('#settings-ai .set-agent[data-agent="deepseek"] .set-key-save').click();
+      return true;
+    })()`);
+    // 第一次填 Key 先弹同意框:拒绝 → 不保存、不发请求
+    process.env.CLAY_TEST_CONFIRM_RESPONSE = '0';
+    await typeKey();
+    await wait(400);
+    assert.strictEqual((await dsRow()).status, 'missing', 'declined consent keeps key unsaved');
+    assert.strictEqual(apiSeen.length, 0);
+    process.env.CLAY_TEST_CONFIRM_RESPONSE = '1';
     await js(`(() => {
       const input = document.querySelector('#settings-ai .set-agent[data-agent="deepseek"] .set-key');
       input.value = 'sk-e2e-secret-9f3a';
@@ -320,7 +334,10 @@ app.whenReady().then(async () => {
     if (fs.existsSync(keysFile)) assert.ok(!fs.readFileSync(keysFile, 'utf8').includes('sk-e2e'), 'key is not stored in plain text');
     await js(`(() => { const s = document.querySelector('#settings-ai .set-agent[data-agent="deepseek"] .set-model'); s.value = 'deepseek-v4-pro'; s.dispatchEvent(new Event('change')); return true; })()`);
     await wait(300);
-    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(process.env.CLAY_USERDATA, 'ai-settings.json'), 'utf8')).models.deepseek, 'deepseek-v4-pro');
+    const savedAi = JSON.parse(fs.readFileSync(path.join(process.env.CLAY_USERDATA, 'ai-settings.json'), 'utf8'));
+    assert.strictEqual(savedAi.models.deepseek, 'deepseek-v4-pro');
+    assert.deepStrictEqual(savedAi.consent, { deepseek: true });
+    assert.match(await js(`document.querySelector('#settings-ai .set-agent[data-agent="deepseek"] .set-consent').textContent`), /DeepSeek/);
     await js(`document.querySelector('#settings-modal .modal-close, #settings-modal [data-close]') && document.querySelector('#settings-modal .modal-close, #settings-modal [data-close]').click()`);
 
     await js(`(() => { const ed = window.__clayEditor; ed.select(ed.getWrapper().find('h1')[0]); return true; })()`);
@@ -342,6 +359,29 @@ app.whenReady().then(async () => {
     assert.strictEqual(last.model, 'deepseek-v4-pro');
     assert.deepStrictEqual(last.response_format, { type: 'json_object' });
     assert.match(last.messages[1].content, /字号改成 44/);
+    // 撤回同意 → 弹层里再用会先问;拒绝则不发请求
+    await js(`window.__clay.openSettings('ai')`);
+    await wait(300);
+    await js(`document.querySelector('#settings-ai .set-agent[data-agent="deepseek"] .set-consent-toggle').click()`);
+    await wait(300);
+    assert.strictEqual((await dsRow()).status, 'installed');
+    await js(`document.querySelector('#settings-modal [data-close]').click()`);
+    const sentBefore = apiSeen.length;
+    process.env.CLAY_TEST_CONFIRM_RESPONSE = '0';
+    await js(`(() => { const ed = window.__clayEditor; ed.select(ed.getWrapper().find('h1')[0]); return true; })()`);
+    await js(`window.__clayEditor.runCommand('clay:ai-edit')`);
+    await wait(200);
+    await js(`(() => {
+      const pop = document.querySelector('#ai-pop');
+      const sel = pop.querySelector('.ai-agent'); sel.value = 'deepseek'; sel.dispatchEvent(new Event('change'));
+      pop.querySelector('.ai-input').value = '字号改成 50';
+      pop.querySelector('.ai-go').click();
+      return true;
+    })()`);
+    await wait(500);
+    assert.strictEqual(apiSeen.length, sentBefore, 'no request after consent withdrawn and declined');
+    assert.match(await js(`document.querySelector('#ai-pop .ai-msg').textContent`), /同意|allow/i);
+    delete process.env.CLAY_TEST_CONFIRM_RESPONSE;
     await new Promise((r) => server.close(r));
 
     process.stdout.write('ai-edit.e2e: ok\n');

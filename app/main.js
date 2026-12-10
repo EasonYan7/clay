@@ -923,7 +923,8 @@ function openPrivacyPolicy() {
     webPreferences: { javascript: false, contextIsolation: true, sandbox: true },
   });
   policy.webContents.setWindowOpenHandler(({ url }) => {
-    if (url === 'https://github.com/EasonYan7/clay/issues') void shell.openExternal(url);
+    if (url === 'https://github.com/EasonYan7/clay/issues'
+      || API_PROVIDERS.some((p) => p.privacyUrl === url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
   policy.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -1606,12 +1607,13 @@ ipcMain.handle('clay:ai-test', async (event, agentId) => {
   return aiAgents.test(agentId);
 });
 
-/* 设置里“获取 API Key”:只打开内置名单里的官方页面。 */
-ipcMain.handle('clay:ai-open-key-page', async (event, agentId) => {
+/* 设置里“获取 API Key”“隐私政策”:只打开内置名单里的官方页面。 */
+ipcMain.handle('clay:ai-open-key-page', async (event, agentId, which) => {
   if (!isTrustedMainFrameEvent(event)) return false;
   const p = API_PROVIDERS.find((x) => x.id === agentId);
-  if (!p || !p.keyUrl) return false;
-  await shell.openExternal(p.keyUrl);
+  const url = p && (which === 'privacy' ? p.privacyUrl : p.keyUrl);
+  if (!url) return false;
+  await shell.openExternal(url);
   return true;
 });
 

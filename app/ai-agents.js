@@ -230,6 +230,7 @@ const API_PROVIDERS = [
     models: ['deepseek-flash', 'deepseek-v4-pro'],
     defaultModel: 'deepseek-flash',
     keyUrl: 'https://platform.deepseek.com/api_keys',
+    privacyUrl: 'https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html',
   },
 ];
 const MAX_KEY_LENGTH = 300;
@@ -281,7 +282,7 @@ function isExecutable(file) {
   }
 }
 
-const DEFAULT_SETTINGS = { preferred: '', timeoutSec: 180, paths: {}, models: {} };
+const DEFAULT_SETTINGS = { preferred: '', timeoutSec: 180, paths: {}, models: {}, consent: {} };
 const MIN_TIMEOUT_SEC = 30;
 const MAX_TIMEOUT_SEC = 600;
 const AUTH_ERROR_RE = /log ?in|sign(ed)? ?in|not logged|auth|unauthori[sz]ed|credential|api[ _-]?key|\b401\b|\b403\b|oauth|token (expired|invalid)/i;
@@ -296,7 +297,11 @@ function isAdapterBinary(adapter, file) {
  * 避免设置项被用来启动任意程序。 */
 function sanitizeSettings(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
-  const out = { preferred: '', timeoutSec: DEFAULT_SETTINGS.timeoutSec, paths: {}, models: {} };
+  const out = { preferred: '', timeoutSec: DEFAULT_SETTINGS.timeoutSec, paths: {}, models: {}, consent: {} };
+  // 把内容发给第三方 AI 前必须经用户明确同意(App Review 5.1.2(i)):只记 true,撤回即删除
+  if (src.consent && typeof src.consent === 'object') {
+    API_PROVIDERS.forEach((p) => { if (src.consent[p.id] === true) out.consent[p.id] = true; });
+  }
   if (typeof src.preferred === 'string' && (ADAPTERS.some((a) => a.id === src.preferred)
     || API_PROVIDERS.some((p) => p.id === src.preferred))) out.preferred = src.preferred;
   if (src.models && typeof src.models === 'object') {
@@ -352,7 +357,9 @@ function createAiAgents(options) {
   function setSettings(partial) {
     const src = partial && typeof partial === 'object' ? partial : {};
     const merged = { preferred: settings.preferred, timeoutSec: settings.timeoutSec,
-      paths: Object.assign({}, settings.paths), models: Object.assign({}, settings.models) };
+      paths: Object.assign({}, settings.paths), models: Object.assign({}, settings.models),
+      consent: Object.assign({}, settings.consent) };
+    if (src.consent && typeof src.consent === 'object') Object.assign(merged.consent, src.consent);
     if ('preferred' in src) merged.preferred = src.preferred;
     if (src.models && typeof src.models === 'object') Object.assign(merged.models, src.models);
     if ('timeoutSec' in src) merged.timeoutSec = src.timeoutSec;
@@ -429,6 +436,9 @@ function createAiAgents(options) {
       model: settings.models[p.id] || p.defaultModel,
       models: p.models.slice(),
       keyUrl: p.keyUrl,
+      privacyUrl: p.privacyUrl,
+      host: new URL(p.baseUrl).host,
+      consent: settings.consent[p.id] === true,
     };
   }
 
@@ -465,6 +475,7 @@ function createAiAgents(options) {
     let key = null;
     try { key = secrets.get(p.id); } catch (e) { key = null; }
     if (!key) return { ok: false, error: 'no-key' };
+    if (settings.consent[p.id] !== true) return { ok: false, error: 'no-consent' };
     const controller = new AbortController();
     const entry = { cancelled: false, cancel: () => controller.abort() };
     if (requestId) running.set(requestId, entry);
@@ -527,6 +538,7 @@ function createAiAgents(options) {
     if (res.ok) return { status: 'ready' };
     if (res.error === 'not-installed' || res.error === 'no-key') return { status: 'missing' };
     if (res.error === 'auth') return { status: 'auth', detail: res.detail || '' };
+    if (res.error === 'no-consent') return { status: 'consent' };
     if (res.error === 'timeout') return { status: 'timeout' };
     if (res.error === 'cancelled') return { status: 'cancelled' };
     const detail = String(res.detail || '');

@@ -66,7 +66,7 @@ contextBridge.exposeInMainWorld('clay', {
   aiSettings: (partial) => ipcRenderer.invoke('clay:ai-settings', partial),
   aiPickBinary: () => ipcRenderer.invoke('clay:ai-pick-binary'),
   aiSetKey: (agentId, key) => ipcRenderer.invoke('clay:ai-set-key', agentId, key),
-  aiOpenKeyPage: (agentId) => ipcRenderer.invoke('clay:ai-open-key-page', agentId),
+  aiOpenKeyPage: (agentId, which) => ipcRenderer.invoke('clay:ai-open-key-page', agentId, which),
   aiRun: (agentId, prompt, requestId) => ipcRenderer.invoke('clay:ai-run', agentId, prompt, requestId),
   aiCancel: (requestId) => ipcRenderer.invoke('clay:ai-cancel', requestId),
   confirm: (opts) => ipcRenderer.invoke('clay:confirm', opts),

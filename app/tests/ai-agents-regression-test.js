@@ -148,7 +148,7 @@ process.stdout.write(JSON.stringify({ type: 'session.resume_hint' }) + '\\n');`)
 
   // ── 设置:白名单、范围、持久化、自定义路径只接受对应命令名 ──
   assert.deepStrictEqual(sanitizeSettings({ preferred: 'nope', timeoutSec: 5, paths: { claude: 'relative/claude', x: '/a' } }),
-    { preferred: '', timeoutSec: 30, paths: {}, models: {} });
+    { preferred: '', timeoutSec: 30, paths: {}, models: {}, consent: {} });
   assert.deepStrictEqual(sanitizeSettings({ preferred: 'deepseek', models: { deepseek: 'deepseek-v4-pro', x: 'y' } }).models, { deepseek: 'deepseek-v4-pro' });
   assert.deepStrictEqual(sanitizeSettings({ models: { deepseek: 'gpt-x' } }).models, {});
   assert.strictEqual(sanitizeSettings({ timeoutSec: 99999 }).timeoutSec, 600);
@@ -162,7 +162,7 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({ structured_o
   let res = conf.setSettings({ preferred: 'codex', timeoutSec: 45, paths: { claude: path.join(altDir, 'claude'), codex: '/bin/sh' } });
   assert.strictEqual(res.ok, true);
   assert.deepStrictEqual(res.rejected, ['codex']);
-  assert.deepStrictEqual(res.settings, { preferred: 'codex', timeoutSec: 45, paths: { claude: path.join(altDir, 'claude') }, models: {} });
+  assert.deepStrictEqual(res.settings, { preferred: 'codex', timeoutSec: 45, paths: { claude: path.join(altDir, 'claude') }, models: {}, consent: {} });
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(settingsFile, 'utf8')), res.settings);
   const reloaded = createAiAgents({ env, skipLoginShell: true, tmpDir: tmp, settingsFile });
   assert.deepStrictEqual(reloaded.getSettings(), res.settings);
@@ -251,6 +251,16 @@ async function apiChecks(tmp) {
   assert.strictEqual(ds.model, 'deepseek-flash');
   assert.ok(!JSON.stringify(await api.detect()).includes('sk-test'), 'detect never leaks the key');
 
+  // 没同意发送数据前:不发请求
+  const before = seen.length;
+  assert.strictEqual((await api.run('deepseek', 'x', 'r0')).error, 'no-consent');
+  assert.deepStrictEqual(await api.test('deepseek'), { status: 'consent' });
+  assert.strictEqual(seen.length, before, 'nothing sent without consent');
+  assert.strictEqual((await api.detect()).agents.find((a) => a.id === 'deepseek').consent, false);
+  assert.ok(api.setSettings({ consent: { deepseek: true, claude: true } }).ok);
+  assert.deepStrictEqual(api.getSettings().consent, { deepseek: true });
+  assert.strictEqual((await api.detect()).agents.find((a) => a.id === 'deepseek').host, new URL(API_PROVIDERS[0].baseUrl).host);
+
   // 正常一次修改:请求形状 + 补丁解析
   const ok = await api.run('deepseek', 'Make it bigger. Reply with json.', 'r1');
   assert.deepStrictEqual(ok, { ok: true, patch: PATCH });
@@ -286,6 +296,12 @@ async function apiChecks(tmp) {
   assert.strictEqual(api.cancel('r6'), true);
   assert.strictEqual((await pending).error, 'cancelled');
 
+  // 撤回同意后又不发了
+  assert.ok(api.setSettings({ consent: { deepseek: false } }).ok);
+  assert.deepStrictEqual(api.getSettings().consent, {});
+  assert.strictEqual((await api.run('deepseek', 'x', 'r7')).error, 'no-consent');
+  assert.ok(api.setSettings({ consent: { deepseek: true } }).ok);
+
   // 删 Key
   const cleared = api.setApiKey('deepseek', '');
   assert.strictEqual(cleared.available, false);
@@ -294,6 +310,7 @@ async function apiChecks(tmp) {
   // 网络不通
   const down = createAiAgents({ isStoreBuild: true, secrets, apiBaseUrls: { deepseek: 'http://127.0.0.1:1' } });
   down.setApiKey('deepseek', 'sk-1');
+  down.setSettings({ consent: { deepseek: true } });
   assert.strictEqual((await down.run('deepseek', 'x')).error, 'agent-failed');
 
   server.closeAllConnections && server.closeAllConnections();

@@ -1303,6 +1303,11 @@
     const agentId = pop.querySelector('.ai-agent').value;
     const agent = (aiState.agents || []).find((a) => a.id === agentId);
     const agentLabel = agent ? agent.label : agentId;
+    if (agent && agent.kind === 'api' && !(await ensureApiConsent(agentId))) {
+      setAiMessage(t('ai.consent.declined'), true);
+      return;
+    }
+    if (aiJobFor(comps)) return;
     const ctxs = comps.map((c) => window.ClayAiEdit.buildContext(ed, c));
     if (ctxs.some((c) => !c)) { setAiMessage(t('ai.err.no-element'), true); return; }
     const prompt = window.ClayAiEdit.buildPrompt(ctxs, instruction, window.ClayI18n.getLocale());
@@ -1336,7 +1341,7 @@
       const code = res && res.error;
       if (code === 'cancelled') return finish('');
       const errKey = 'ai.err.' + code;
-      const known = ['not-installed', 'timeout', 'bad-output', 'agent-failed', 'prompt-too-large', 'auth', 'no-key'].indexOf(code) > -1;
+      const known = ['not-installed', 'timeout', 'bad-output', 'agent-failed', 'prompt-too-large', 'auth', 'no-key', 'no-consent'].indexOf(code) > -1;
       let text = known ? t(errKey, { agent: agentLabel }) : t('ai.err.generic', { error: (res && (res.detail || res.error)) || '' });
       if (res && res.detail && known) text += '\n' + res.detail;
       return finish(text);
@@ -1444,6 +1449,7 @@
     if (!agent.available) return agent.kind === 'api'
       ? { key: 'missing', text: t('settings.ai.status.noKey') }
       : { key: 'missing', text: t('settings.ai.status.missing') };
+    if (agent.kind === 'api' && !agent.consent) return { key: 'installed', text: t('settings.ai.status.consent') };
     if (test && test.status === 'testing') return { key: 'testing', text: t('settings.ai.status.testing') };
     if (test && test.status === 'ready') return { key: 'ready', text: t('settings.ai.status.ready') };
     if (test && test.status === 'auth') return { key: 'auth', text: t('settings.ai.status.auth') };
@@ -1642,6 +1648,7 @@
   function testAllAiAgents(kind) {
     aiAgentsAvailable().forEach((a) => {
       if (kind === 'cli' && a.kind === 'api') return;
+      if (a.kind === 'api' && !a.consent) return;   // 没同意前不往外发任何东西
       if ((settingsState.tests.get(a.id) || {}).status !== 'testing') testAiAgent(a.id);
     });
   }
@@ -1767,9 +1774,11 @@
         '<button type="button" class="btn btn-soft btn-sm set-key-clear"></button>' +
         '<select class="set-model"></select></div>' +
       '<div class="set-agent-detail" hidden></div>' +
+      '<div class="set-consent"><span></span><button type="button" class="set-link set-consent-toggle"></button></div>' +
       '<div class="set-agent-actions">' +
         '<button type="button" class="btn btn-soft btn-sm set-test"></button>' +
-        '<button type="button" class="btn btn-soft btn-sm set-key-link"></button></div>';
+        '<button type="button" class="btn btn-soft btn-sm set-key-link"></button>' +
+        '<button type="button" class="btn btn-soft btn-sm set-privacy-link"></button></div>';
     row.querySelector('.set-dot').className = 'set-dot ' + st.key;
     row.querySelector('b').textContent = a.label;
     row.querySelector('.set-ver').textContent = a.available ? a.keyHint || '' : '';
@@ -1805,7 +1814,20 @@
     testBtn.textContent = t('settings.ai.test');
     testBtn.hidden = !a.available;
     testBtn.disabled = st.key === 'testing';
-    testBtn.onclick = () => testAiAgent(a.id);
+    testBtn.onclick = async () => { if (await ensureApiConsent(a.id)) testAiAgent(a.id); else renderSettings(); };
+    const consent = row.querySelector('.set-consent');
+    consent.querySelector('span').textContent = t(a.consent ? 'settings.ai.consentOn' : 'settings.ai.consentOff', { agent: a.label });
+    const toggle = consent.querySelector('.set-consent-toggle');
+    toggle.textContent = t(a.consent ? 'settings.ai.consentRevoke' : 'settings.ai.consentGive');
+    toggle.onclick = async () => {
+      if (a.consent) { await setApiConsent(a.id, false); toast(t('settings.ai.consentRevoked', { agent: a.label })); }
+      else await ensureApiConsent(a.id);
+      renderSettings();
+    };
+    const privacy = row.querySelector('.set-privacy-link');
+    privacy.textContent = t('settings.ai.privacy', { agent: a.label });
+    privacy.hidden = !(a.privacyUrl && window.clay && window.clay.aiOpenKeyPage);
+    privacy.onclick = () => window.clay.aiOpenKeyPage(a.id, 'privacy');
     const link = row.querySelector('.set-key-link');
     link.textContent = t('settings.ai.keyGet');
     link.hidden = !(a.keyUrl && window.clay && window.clay.aiOpenKeyPage);
@@ -1813,8 +1835,35 @@
     return row;
   }
 
+  /* 发给第三方 AI 前的明确同意(App Review 5.1.2(i)):首次用某家 API 前问一次,可在设置里撤回。 */
+  async function ensureApiConsent(id) {
+    const a = (aiState.agents || []).find((x) => x.id === id);
+    if (!a || a.kind !== 'api' || a.consent) return true;
+    const choice = await confirmBox({
+      type: 'question',
+      buttons: [t('ai.consent.cancel'), t('ai.consent.agree')],
+      defaultId: 1,
+      cancelId: 0,
+      message: t('ai.consent.title', { agent: a.label }),
+      detail: t('ai.consent.detail', { agent: a.label, host: a.host || '' }),
+    });
+    if (choice !== 1) return false;
+    await setApiConsent(id, true);
+    return true;
+  }
+
+  async function setApiConsent(id, on) {
+    let res = null;
+    try { res = await window.clay.aiSettings({ consent: { [id]: on } }); } catch (e) { res = null; }
+    if (res && res.settings) aiState.settings = res.settings;
+    const a = (aiState.agents || []).find((x) => x.id === id);
+    if (a) a.consent = !!(res && res.settings && res.settings.consent && res.settings.consent[id]);
+    if (!on) settingsState.tests.delete(id);
+  }
+
   async function saveApiKey(id, key) {
     if (!(window.clay && window.clay.aiSetKey)) return;
+    if (key && key.trim() && !(await ensureApiConsent(id))) { toast(t('ai.consent.declined')); return; }
     let res = null;
     try { res = await window.clay.aiSetKey(id, key); } catch (e) { res = null; }
     if (!res || !res.ok) { toast(t(res && res.error === 'bad-key' ? 'settings.ai.keyBad' : 'settings.ai.keyFailed')); return; }
