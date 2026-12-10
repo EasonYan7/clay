@@ -801,6 +801,27 @@ ipcMain.handle('clay:check-updates', (event) => {
   return showUpdates();
 });
 
+/* 设置 › 关于:只读的版本信息,以及内置名单里的几个页面。 */
+ipcMain.handle('clay:app-info', (event) => {
+  if (!isTrustedMainFrameEvent(event)) return null;
+  return {
+    version: app.getVersion(),
+    store: isStoreBuild,
+    platform: process.platform,
+    arch: process.arch,
+    electron: process.versions.electron,
+    chrome: process.versions.chrome,
+    updates: !!updater,
+  };
+});
+ipcMain.handle('clay:open-info-page', async (event, which) => {
+  if (!isTrustedMainFrameEvent(event)) return false;
+  if (which === 'notices') { openThirdPartyNotices(); return true; }
+  if (which === 'privacy' && isStoreBuild) { openPrivacyPolicy(); return true; }
+  if (which === 'releases' && !isStoreBuild) { await shell.openExternal(RELEASE_PAGE); return true; }
+  return false;
+});
+
 function buildMenu() {
   const isWindows = process.platform === 'win32';
   const template = [

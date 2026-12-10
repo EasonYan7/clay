@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('clay', {
   },
   getUpdateState: () => ipcRenderer.invoke('clay:update-state'),
   checkForUpdates: () => ipcRenderer.invoke('clay:check-updates'),
+  appInfo: () => ipcRenderer.invoke('clay:app-info'),
+  openInfoPage: (which) => ipcRenderer.invoke('clay:open-info-page', which),
   onUpdateState: (cb) => {
     const handler = (_event, state) => cb(state);
     ipcRenderer.on('clay:update-state-changed', handler);

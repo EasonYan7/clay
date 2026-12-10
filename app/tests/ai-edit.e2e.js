@@ -232,7 +232,28 @@ app.whenReady().then(async () => {
 
 
     // 设置页:状态、版本、测试连接(就绪 / 未登录)、首选 agent 持久化、非法路径拒收
+    // 设置分栏:默认“通用”;快捷键、关于、主题偏好
     await js(`window.__clay.openSettings()`);
+    await wait(300);
+    const panes = await js(`[...document.querySelectorAll('#settings-modal .set-pane')].filter((p) => !p.hidden).map((p) => p.dataset.pane)`);
+    assert.deepStrictEqual(panes, ['general']);
+    assert.strictEqual(await js(`document.querySelector('#set-theme').value`), 'dark');
+    await js(`(() => { const s = document.querySelector('#set-theme'); s.value = 'light'; s.dispatchEvent(new Event('change')); return true; })()`);
+    await wait(100);
+    assert.strictEqual(await js(`document.body.classList.contains('light')`), true, 'theme preference applied');
+    assert.strictEqual(await js(`localStorage.getItem('clay-theme')`), 'light');
+    await js(`(() => { const s = document.querySelector('#set-theme'); s.value = 'dark'; s.dispatchEvent(new Event('change')); return true; })()`);
+    await js(`document.querySelector('#settings-modal .set-nav [data-pane="keys"]').click()`);
+    await wait(100);
+    const keyRows = await js(`[...document.querySelectorAll('#settings-keys .set-key-row kbd')].map((k) => k.textContent)`);
+    assert.ok(keyRows.length >= 10 && keyRows.some((k) => /S$/.test(k)), 'shortcut list: ' + JSON.stringify(keyRows));
+    await js(`document.querySelector('#settings-modal .set-nav [data-pane="about"]').click()`);
+    await wait(300);
+    assert.match(await js(`document.querySelector('#settings-about .set-about-ver').textContent`), /\d+\.\d+\.\d+/);
+    assert.ok(await js(`[...document.querySelectorAll('#settings-about button')].length >= 1`), 'about actions');
+    await js(`document.querySelector('#settings-modal [data-close]').click()`);
+
+    await js(`window.__clay.openSettings('ai')`);
     await wait(400);
     const row = () => js(`(() => {
       const r = document.querySelector('#settings-ai .set-agent[data-agent="claude"]');

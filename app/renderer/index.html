@@ -186,18 +186,40 @@
     </div>
   </div>
 
-  <!-- 设置 -->
+  <!-- 设置:左侧分栏,右侧内容 -->
   <div class="modal-backdrop" id="settings-modal" hidden>
     <div class="modal modal-settings">
       <div class="modal-head">
         <h3 data-i18n="settings.title">设置</h3>
         <button class="icon-btn modal-x" data-close></button>
       </div>
-      <section class="set-section">
-        <h4 data-i18n="settings.section.ai">AI 修改</h4>
-        <p class="modal-sub" data-i18n="settings.ai.sub">Clay 可以用两种方式修改选中的元素：调用你电脑上已安装、已登录的 AI 编程工具，或者用 API Key 直连模型（如 DeepSeek）。</p>
-        <div id="settings-ai"></div>
-      </section>
+      <div class="set-layout">
+        <nav class="set-nav" role="tablist" aria-orientation="vertical">
+          <button type="button" role="tab" data-pane="general"><span class="set-nav-ic"></span><span data-i18n="settings.nav.general">通用</span></button>
+          <button type="button" role="tab" data-pane="ai"><span class="set-nav-ic"></span><span data-i18n="settings.nav.ai">AI</span></button>
+          <button type="button" role="tab" data-pane="keys"><span class="set-nav-ic"></span><span data-i18n="settings.nav.keys">快捷键</span></button>
+          <button type="button" role="tab" data-pane="about"><span class="set-nav-ic"></span><span data-i18n="settings.nav.about">关于</span></button>
+        </nav>
+        <div class="set-panes">
+          <section class="set-section set-pane" data-pane="general" role="tabpanel">
+            <h4 data-i18n="settings.nav.general">通用</h4>
+            <div id="settings-general"></div>
+          </section>
+          <section class="set-section set-pane" data-pane="ai" role="tabpanel">
+            <h4 data-i18n="settings.section.ai">AI 修改</h4>
+            <p class="modal-sub" data-i18n="settings.ai.sub">Clay 可以用两种方式修改选中的元素：调用你电脑上已安装、已登录的 AI 编程工具，或者用 API Key 直连模型（如 DeepSeek）。</p>
+            <div id="settings-ai"></div>
+          </section>
+          <section class="set-section set-pane" data-pane="keys" role="tabpanel">
+            <h4 data-i18n="settings.nav.keys">快捷键</h4>
+            <div id="settings-keys"></div>
+          </section>
+          <section class="set-section set-pane" data-pane="about" role="tabpanel">
+            <h4 data-i18n="settings.nav.about">关于</h4>
+            <div id="settings-about"></div>
+          </section>
+        </div>
+      </div>
     </div>
   </div>
 
