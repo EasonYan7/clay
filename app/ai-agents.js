@@ -219,6 +219,26 @@ const ADAPTERS = [
   },
 ];
 
+/* ── API 直连 ─────────────────────────────
+ * 不经过本地 CLI,直接调模型的 HTTP 接口(OpenAI 兼容 Chat Completions + JSON 输出)。
+ * 只要一个 API Key,商店版(沙盒)和 Windows 也能用。新增一家:在这里加一项。 */
+const API_PROVIDERS = [
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com',
+    models: ['deepseek-flash', 'deepseek-v4-pro'],
+    defaultModel: 'deepseek-flash',
+    keyUrl: 'https://platform.deepseek.com/api_keys',
+    privacyUrl: 'https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html',
+  },
+];
+const MAX_KEY_LENGTH = 300;
+
+function keyHint(key) {
+  return key ? '••••' + key.slice(-4) : '';
+}
+
 /* ── 可执行文件定位 ─────────────────────────────── */
 
 /* 从 Finder / Dock 启动的应用拿不到用户 shell 里的 PATH(Homebrew、~/.local/bin、
@@ -262,7 +282,7 @@ function isExecutable(file) {
   }
 }
 
-const DEFAULT_SETTINGS = { preferred: '', timeoutSec: 180, paths: {} };
+const DEFAULT_SETTINGS = { preferred: '', timeoutSec: 180, paths: {}, models: {}, consent: {} };
 const MIN_TIMEOUT_SEC = 30;
 const MAX_TIMEOUT_SEC = 600;
 const AUTH_ERROR_RE = /log ?in|sign(ed)? ?in|not logged|auth|unauthori[sz]ed|credential|api[ _-]?key|\b401\b|\b403\b|oauth|token (expired|invalid)/i;
@@ -277,8 +297,18 @@ function isAdapterBinary(adapter, file) {
  * 避免设置项被用来启动任意程序。 */
 function sanitizeSettings(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
-  const out = { preferred: '', timeoutSec: DEFAULT_SETTINGS.timeoutSec, paths: {} };
-  if (typeof src.preferred === 'string' && ADAPTERS.some((a) => a.id === src.preferred)) out.preferred = src.preferred;
+  const out = { preferred: '', timeoutSec: DEFAULT_SETTINGS.timeoutSec, paths: {}, models: {}, consent: {} };
+  // 把内容发给第三方 AI 前必须经用户明确同意(App Review 5.1.2(i)):只记 true,撤回即删除
+  if (src.consent && typeof src.consent === 'object') {
+    API_PROVIDERS.forEach((p) => { if (src.consent[p.id] === true) out.consent[p.id] = true; });
+  }
+  if (typeof src.preferred === 'string' && (ADAPTERS.some((a) => a.id === src.preferred)
+    || API_PROVIDERS.some((p) => p.id === src.preferred))) out.preferred = src.preferred;
+  if (src.models && typeof src.models === 'object') {
+    API_PROVIDERS.forEach((p) => {
+      if (p.models.indexOf(src.models[p.id]) > -1) out.models[p.id] = src.models[p.id];
+    });
+  }
   const t = Number(src.timeoutSec);
   if (Number.isFinite(t)) out.timeoutSec = Math.round(Math.min(MAX_TIMEOUT_SEC, Math.max(MIN_TIMEOUT_SEC, t)));
   if (src.paths && typeof src.paths === 'object') {
@@ -297,7 +327,16 @@ function firstLine(text) {
 function createAiAgents(options) {
   const opts = options || {};
   const env = opts.env || process.env;
-  const supported = !opts.isStoreBuild && process.platform !== 'win32';
+  // 本地 CLI 只在直装版 macOS / Linux 上可用;API 直连哪里都能用
+  const cliSupported = !opts.isStoreBuild && process.platform !== 'win32';
+  const supported = true;
+  const memorySecrets = new Map();
+  const secrets = opts.secrets || {
+    get: (id) => memorySecrets.get(id) || null,
+    set: (id, value) => { if (value) memorySecrets.set(id, value); else memorySecrets.delete(id); },
+  };
+  const fetchImpl = opts.fetch || ((...args) => fetch(...args));
+  const apiBaseUrls = opts.apiBaseUrls || {};
   const tmpRoot = opts.tmpDir || os.tmpdir();
   const running = new Map();   // requestId -> child
   let searchPathPromise = null;
@@ -317,8 +356,12 @@ function createAiAgents(options) {
    * 返回 { ok, settings, rejected: [agentId] }(路径不合法的项不会保存)。 */
   function setSettings(partial) {
     const src = partial && typeof partial === 'object' ? partial : {};
-    const merged = { preferred: settings.preferred, timeoutSec: settings.timeoutSec, paths: Object.assign({}, settings.paths) };
+    const merged = { preferred: settings.preferred, timeoutSec: settings.timeoutSec,
+      paths: Object.assign({}, settings.paths), models: Object.assign({}, settings.models),
+      consent: Object.assign({}, settings.consent) };
+    if (src.consent && typeof src.consent === 'object') Object.assign(merged.consent, src.consent);
     if ('preferred' in src) merged.preferred = src.preferred;
+    if (src.models && typeof src.models === 'object') Object.assign(merged.models, src.models);
     if ('timeoutSec' in src) merged.timeoutSec = src.timeoutSec;
     const rejected = [];
     if (src.paths && typeof src.paths === 'object') {
@@ -381,26 +424,106 @@ function createAiAgents(options) {
 
   /* refresh:重新问一次登录 shell(用户刚装好某个 agent 时用)。
    * versions:false 时只找路径(毫秒级),版本号交给 version() 逐个并行补上,界面先到先显示。 */
+  function apiEntry(p) {
+    let key = null;
+    try { key = secrets.get(p.id); } catch (e) { key = null; }
+    return {
+      id: p.id,
+      label: p.label,
+      kind: 'api',
+      available: !!key,
+      keyHint: keyHint(key || ''),
+      model: settings.models[p.id] || p.defaultModel,
+      models: p.models.slice(),
+      keyUrl: p.keyUrl,
+      privacyUrl: p.privacyUrl,
+      host: new URL(p.baseUrl).host,
+      consent: settings.consent[p.id] === true,
+    };
+  }
+
   async function detect(detectOpts) {
-    if (!supported) return { supported: false, agents: [], settings: getSettings() };
     if (detectOpts && detectOpts.refresh) searchPathPromise = null;
     const withVersions = !(detectOpts && detectOpts.versions === false);
-    const agents = await Promise.all(ADAPTERS.map(async (adapter) => {
+    const cli = !cliSupported ? [] : await Promise.all(ADAPTERS.map(async (adapter) => {
       const file = await resolveAdapter(adapter);
       return {
         id: adapter.id,
         label: adapter.label,
+        kind: 'cli',
         available: !!file,
         path: file || '',
         custom: !!(file && settings.paths[adapter.id] === file),
         version: file && withVersions ? await versionOf(file) : '',
       };
     }));
-    return { supported: true, agents, settings: getSettings() };
+    return { supported: true, cliSupported, agents: cli.concat(API_PROVIDERS.map(apiEntry)), settings: getSettings() };
+  }
+
+  /* API Key 只进不出:渲染进程拿到的只有“有没有”和末四位。 */
+  function setApiKey(id, key) {
+    const p = API_PROVIDERS.find((x) => x.id === id);
+    if (!p) return { ok: false, error: 'unknown-agent' };
+    const value = typeof key === 'string' ? key.trim() : '';
+    if (value.length > MAX_KEY_LENGTH || /\s/.test(value)) return { ok: false, error: 'bad-key' };
+    try { secrets.set(id, value || null); }
+    catch (e) { return { ok: false, error: 'store-failed', detail: String(e && e.message || e) }; }
+    return Object.assign({ ok: true }, apiEntry(p));
+  }
+
+  async function runApi(p, prompt, requestId, runOpts) {
+    let key = null;
+    try { key = secrets.get(p.id); } catch (e) { key = null; }
+    if (!key) return { ok: false, error: 'no-key' };
+    if (settings.consent[p.id] !== true) return { ok: false, error: 'no-consent' };
+    const controller = new AbortController();
+    const entry = { cancelled: false, cancel: () => controller.abort() };
+    if (requestId) running.set(requestId, entry);
+    const timeoutMs = (runOpts && runOpts.timeoutMs) || opts.timeoutMs || settings.timeoutSec * 1000 || RUN_TIMEOUT_MS;
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+    try {
+      const res = await fetchImpl((apiBaseUrls[p.id] || p.baseUrl).replace(/\/$/, '') + '/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+        body: JSON.stringify({
+          model: settings.models[p.id] || p.defaultModel,
+          messages: [
+            { role: 'system', content: 'You edit HTML for Clay. Always answer with a single valid json object exactly as the user describes, and nothing else.' },
+            { role: 'user', content: prompt },
+          ],
+          response_format: { type: 'json_object' },
+          max_tokens: 8192,
+          stream: false,
+        }),
+        signal: controller.signal,
+      });
+      const text = await res.text();
+      if (!res.ok) {
+        let msg = '';
+        const body = tryJson(text);
+        if (body && body.error) msg = typeof body.error === 'string' ? body.error : (body.error.message || '');
+        const detail = ('HTTP ' + res.status + (msg ? ': ' + msg : '')).slice(0, 600);
+        return { ok: false, error: res.status === 401 || res.status === 403 ? 'auth' : 'agent-failed', detail };
+      }
+      const body = tryJson(text);
+      const choice = body && body.choices && body.choices[0];
+      const content = choice && choice.message && choice.message.content;
+      const patch = extractJsonObject(typeof content === 'string' ? content : '');
+      if (patch && typeof patch === 'object' && !Array.isArray(patch)) return { ok: true, patch };
+      return { ok: false, error: 'bad-output', detail: String(content || (choice && choice.finish_reason) || '').slice(0, 600) };
+    } catch (err) {
+      if (entry.cancelled) return { ok: false, error: 'cancelled' };
+      if (timedOut) return { ok: false, error: 'timeout' };
+      return { ok: false, error: 'agent-failed', detail: String(err && (err.cause && err.cause.message || err.message) || err).slice(0, 600) };
+    } finally {
+      clearTimeout(timer);
+      if (requestId) running.delete(requestId);
+    }
   }
 
   async function version(agentId) {
-    if (!supported) return '';
+    if (!cliSupported) return '';
     const adapter = ADAPTERS.find((a) => a.id === agentId);
     if (!adapter) return '';
     const file = await resolveAdapter(adapter);
@@ -413,7 +536,9 @@ function createAiAgents(options) {
       'Connectivity check from Clay. Do not use any tools. Reply with exactly this JSON and nothing else: {"summary":"ok","edits":[]}',
       'test-' + agentId + '-' + Date.now().toString(36), { timeoutMs: 60000 });
     if (res.ok) return { status: 'ready' };
-    if (res.error === 'not-installed') return { status: 'missing' };
+    if (res.error === 'not-installed' || res.error === 'no-key') return { status: 'missing' };
+    if (res.error === 'auth') return { status: 'auth', detail: res.detail || '' };
+    if (res.error === 'no-consent') return { status: 'consent' };
     if (res.error === 'timeout') return { status: 'timeout' };
     if (res.error === 'cancelled') return { status: 'cancelled' };
     const detail = String(res.detail || '');
@@ -422,11 +547,13 @@ function createAiAgents(options) {
   }
 
   async function run(agentId, prompt, requestId, runOpts) {
-    if (!supported) return { ok: false, error: 'unsupported' };
+    const provider = API_PROVIDERS.find((p) => p.id === agentId);
     const adapter = ADAPTERS.find((a) => a.id === agentId);
-    if (!adapter) return { ok: false, error: 'unknown-agent' };
+    if (!provider && !adapter) return { ok: false, error: 'unknown-agent' };
+    if (!provider && !cliSupported) return { ok: false, error: 'unsupported' };
     if (typeof prompt !== 'string' || !prompt.trim()) return { ok: false, error: 'empty-prompt' };
     if (Buffer.byteLength(prompt, 'utf8') > MAX_PROMPT_BYTES) return { ok: false, error: 'prompt-too-large' };
+    if (provider) return runApi(provider, prompt, requestId, runOpts);
     const file = await resolveAdapter(adapter);
     if (!file) return { ok: false, error: 'not-installed' };
 
@@ -452,7 +579,9 @@ function createAiAgents(options) {
           stdio: [adapter.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
           detached: true,   // 独立进程组,取消时连同它派生的子进程一起结束
         });
-        if (requestId) running.set(requestId, child);
+        const entry = { cancelled: false, cancel: () => killTree(child) };
+        child.__clayEntry = entry;
+        if (requestId) running.set(requestId, entry);
         const finish = (result) => {
           if (settled) return;
           settled = true;
@@ -474,7 +603,7 @@ function createAiAgents(options) {
         child.stdout.on('data', (c) => collect(c, 'out'));
         child.stderr.on('data', (c) => collect(c, 'err'));
         child.on('error', (err) => finish({ code: null, stdout, stderr: String(err && err.message || err) }));
-        child.on('close', (code, signal) => finish({ code, signal, stdout, stderr, cancelled: child.__clayCancelled }));
+        child.on('close', (code, signal) => finish({ code, signal, stdout, stderr, cancelled: entry.cancelled }));
         if (adapter.stdin) {
           child.stdin.on('error', () => { /* agent 提前退出时 stdin 会 EPIPE */ });
           child.stdin.end(prompt);
@@ -495,18 +624,18 @@ function createAiAgents(options) {
   }
 
   function cancel(requestId) {
-    const child = running.get(requestId);
-    if (!child) return false;
-    child.__clayCancelled = true;
-    killTree(child);
+    const entry = running.get(requestId);
+    if (!entry) return false;
+    entry.cancelled = true;
+    entry.cancel();
     return true;
   }
 
   function cancelAll() {
-    running.forEach((child) => { child.__clayCancelled = true; killTree(child); });
+    running.forEach((entry) => { entry.cancelled = true; entry.cancel(); });
   }
 
-  return { detect, version, run, test, cancel, cancelAll, getSettings, setSettings, supported };
+  return { detect, version, run, test, cancel, cancelAll, getSettings, setSettings, setApiKey, supported, cliSupported };
 }
 
 function killTree(child) {
@@ -523,6 +652,7 @@ function lastLines(text) {
 
 module.exports = {
   createAiAgents,
+  API_PROVIDERS,
   sanitizeSettings,
   ADAPTERS,
   PATCH_SCHEMA,

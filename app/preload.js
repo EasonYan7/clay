@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('clay', {
   },
   getUpdateState: () => ipcRenderer.invoke('clay:update-state'),
   checkForUpdates: () => ipcRenderer.invoke('clay:check-updates'),
+  appInfo: () => ipcRenderer.invoke('clay:app-info'),
+  openInfoPage: (which) => ipcRenderer.invoke('clay:open-info-page', which),
   onUpdateState: (cb) => {
     const handler = (_event, state) => cb(state);
     ipcRenderer.on('clay:update-state-changed', handler);
@@ -63,6 +65,8 @@ contextBridge.exposeInMainWorld('clay', {
   aiVersion: (agentId) => ipcRenderer.invoke('clay:ai-version', agentId),
   aiSettings: (partial) => ipcRenderer.invoke('clay:ai-settings', partial),
   aiPickBinary: () => ipcRenderer.invoke('clay:ai-pick-binary'),
+  aiSetKey: (agentId, key) => ipcRenderer.invoke('clay:ai-set-key', agentId, key),
+  aiOpenKeyPage: (agentId, which) => ipcRenderer.invoke('clay:ai-open-key-page', agentId, which),
   aiRun: (agentId, prompt, requestId) => ipcRenderer.invoke('clay:ai-run', agentId, prompt, requestId),
   aiCancel: (requestId) => ipcRenderer.invoke('clay:ai-cancel', requestId),
   confirm: (opts) => ipcRenderer.invoke('clay:confirm', opts),

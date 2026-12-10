@@ -1,8 +1,8 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, net, shell, screen, protocol, session, WebContentsView } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, net, shell, screen, protocol, session, safeStorage, WebContentsView } = require('electron');
 const { createUpdater, RELEASE_PAGE } = require('./updater');
 const { createSandboxFolders } = require('./sandbox-folders');
 const { RUN_SCHEME, createRunController } = require('./run-view');
-const { createAiAgents } = require('./ai-agents');
+const { createAiAgents, API_PROVIDERS } = require('./ai-agents');
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -18,7 +18,56 @@ const sandboxFolders = isStoreBuild ? createSandboxFolders({
   startAccess: (bookmark) => app.startAccessingSecurityScopedResource(bookmark),
 }) : null;
 if (sandboxFolders) app.once('will-quit', () => sandboxFolders.release());
-const aiAgents = createAiAgents({ isStoreBuild, settingsFile: path.join(app.getPath('userData'), 'ai-settings.json') });
+/* API Key 用系统钥匙串(safeStorage,macOS 上是 Keychain 派生的密钥)加密后落盘,
+ * 明文只在主进程内存里;拿不到加密能力时只存内存、不落盘。 */
+function createSecretStore(file) {
+  const memory = new Map();
+  // 自动化测试可要求只存内存:macOS 上换了 HOME 后首次访问钥匙串会同步弹窗,CI 上无人点击会一直挂住
+  if (process.env.CLAY_USERDATA && process.env.CLAY_TEST_MEMORY_SECRETS === '1') {
+    return { get: (id) => memory.get(id) || null, set: (id, value) => { if (value) memory.set(id, value); else memory.delete(id); } };
+  }
+  let cache = null;
+  function load() {
+    if (cache) return cache;
+    try { cache = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (e) { cache = {}; }
+    return cache;
+  }
+  return {
+    get(id) {
+      if (memory.has(id)) return memory.get(id);
+      const blob = load()[id];
+      if (!blob || !safeStorage.isEncryptionAvailable()) return null;
+      try { const value = safeStorage.decryptString(Buffer.from(blob, 'base64')); memory.set(id, value); return value; }
+      catch (e) { return null; }
+    },
+    set(id, value) {
+      const data = Object.assign({}, load());
+      if (value) {
+        memory.set(id, value);
+        if (!safeStorage.isEncryptionAvailable()) return;
+        data[id] = safeStorage.encryptString(value).toString('base64');
+      } else {
+        memory.delete(id);
+        delete data[id];
+      }
+      const tmp = file + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
+      fs.renameSync(tmp, file);
+      cache = data;
+    },
+  };
+}
+// 自动化测试(设了 CLAY_USERDATA)才允许把 API 指到本地假服务器;按需读取,测试可以晚点再设
+const aiApiBaseUrls = process.env.CLAY_USERDATA ? {
+  get deepseek() { return process.env.CLAY_AI_API_BASE || undefined; },
+} : null;
+const aiAgents = createAiAgents({
+  isStoreBuild,
+  settingsFile: path.join(app.getPath('userData'), 'ai-settings.json'),
+  secrets: createSecretStore(path.join(app.getPath('userData'), 'ai-keys.json')),
+  fetch: (...args) => net.fetch(...args),
+  apiBaseUrls: aiApiBaseUrls,
+});
 app.once('will-quit', () => aiAgents.cancelAll());
 
 // 运行模式的页面经自定义协议提供。standard 让相对路径/子页面按普通网站解析，
@@ -756,6 +805,25 @@ ipcMain.handle('clay:check-updates', (event) => {
   return showUpdates();
 });
 
+/* 设置 › 关于:只读的版本信息,以及内置名单里的几个页面。 */
+ipcMain.handle('clay:app-info', (event) => {
+  if (!isTrustedMainFrameEvent(event)) return null;
+  return {
+    version: app.getVersion(),
+    store: isStoreBuild,
+    platform: process.platform,
+    arch: process.arch,
+    electron: process.versions.electron,
+    chrome: process.versions.chrome,
+  };
+});
+ipcMain.handle('clay:open-info-page', async (event, which) => {
+  if (!isTrustedMainFrameEvent(event)) return false;
+  if (which === 'notices') { openThirdPartyNotices(); return true; }
+  if (which === 'privacy' && isStoreBuild) { openPrivacyPolicy(); return true; }
+  return false;
+});
+
 function buildMenu() {
   const isWindows = process.platform === 'win32';
   const template = [
@@ -859,7 +927,8 @@ function openPrivacyPolicy() {
     webPreferences: { javascript: false, contextIsolation: true, sandbox: true },
   });
   policy.webContents.setWindowOpenHandler(({ url }) => {
-    if (url === 'https://github.com/EasonYan7/clay/issues') void shell.openExternal(url);
+    if (url === 'https://github.com/EasonYan7/clay/issues'
+      || API_PROVIDERS.some((p) => p.privacyUrl === url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
   policy.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -1525,7 +1594,7 @@ ipcMain.handle('clay:load-workspace', async (event) => {
   }
 });
 
-/* 本地 AI agent:只给主窗口主 frame 用。商店版 / Windows 下 detect 返回 supported:false。 */
+/* AI agent:只给主窗口主 frame 用。商店版 / Windows 下只有 API 直连(本地 CLI 不可用)。 */
 ipcMain.handle('clay:ai-agents', async (event, refresh) => {
   if (!isTrustedMainFrameEvent(event)) return { supported: false, agents: [] };
   // 只找路径,不跑 --version:各家 CLI 冷启动可能要几秒,版本号由 clay:ai-version 并行补
@@ -1539,8 +1608,23 @@ ipcMain.handle('clay:ai-version', async (event, agentId) => {
 
 ipcMain.handle('clay:ai-test', async (event, agentId) => {
   if (!isTrustedMainFrameEvent(event) || typeof agentId !== 'string') return { status: 'error', error: 'forbidden' };
-  if (!aiAgents.supported) return { status: 'error', error: 'unsupported' };
   return aiAgents.test(agentId);
+});
+
+/* 设置里“获取 API Key”“隐私政策”:只打开内置名单里的官方页面。 */
+ipcMain.handle('clay:ai-open-key-page', async (event, agentId, which) => {
+  if (!isTrustedMainFrameEvent(event)) return false;
+  const p = API_PROVIDERS.find((x) => x.id === agentId);
+  const url = p && (which === 'privacy' ? p.privacyUrl : p.keyUrl);
+  if (!url) return false;
+  await shell.openExternal(url);
+  return true;
+});
+
+/* 填 / 清 API Key。只回“有没有 + 末四位”,明文不回渲染进程。 */
+ipcMain.handle('clay:ai-set-key', async (event, agentId, key) => {
+  if (!isTrustedMainFrameEvent(event) || typeof agentId !== 'string') return { ok: false, error: 'forbidden' };
+  return aiAgents.setApiKey(agentId, typeof key === 'string' ? key : '');
 });
 
 ipcMain.handle('clay:ai-settings', async (event, partial) => {
@@ -1551,7 +1635,7 @@ ipcMain.handle('clay:ai-settings', async (event, partial) => {
 
 /* 设置里“选择可执行文件…”:只返回路径,真正是否接受由 setSettings 校验。 */
 ipcMain.handle('clay:ai-pick-binary', async (event) => {
-  if (!isTrustedMainFrameEvent(event) || !aiAgents.supported) return '';
+  if (!isTrustedMainFrameEvent(event) || !aiAgents.cliSupported) return '';
   const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'showHiddenFiles', 'treatPackageAsDirectory'] });
   return r.canceled || !r.filePaths.length ? '' : r.filePaths[0];
 });

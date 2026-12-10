@@ -1002,6 +1002,7 @@
   function applyAiDetect(res) {
     aiState.agents = res && res.supported ? (res.agents || []) : [];
     aiState.supported = !!(res && res.supported);
+    aiState.cliSupported = !!(res && res.supported && res.cliSupported !== false);
     if (res && res.settings) aiState.settings = res.settings;
   }
 
@@ -1090,7 +1091,7 @@
     pop.querySelector('.ai-x').title = t('ai.close');
     pop.querySelector('.ai-x').onclick = () => closeAiPopover();
     pop.querySelector('.ai-gear').title = t('settings.ai.open');
-    pop.querySelector('.ai-gear').onclick = () => { closeAiPopover(); openSettings(); };
+    pop.querySelector('.ai-gear').onclick = () => { closeAiPopover(); openSettings('ai'); };
     pop.querySelector('.ai-cancel').onclick = () => cancelAiRun(aiState.comps);
     pop.querySelector('.ai-go').onclick = () => submitAiEdit();
     pop.querySelector('.ai-agent').onchange = (e) => {
@@ -1302,6 +1303,11 @@
     const agentId = pop.querySelector('.ai-agent').value;
     const agent = (aiState.agents || []).find((a) => a.id === agentId);
     const agentLabel = agent ? agent.label : agentId;
+    if (agent && agent.kind === 'api' && !(await ensureApiConsent(agentId))) {
+      setAiMessage(t('ai.consent.declined'), true);
+      return;
+    }
+    if (aiJobFor(comps)) return;
     const ctxs = comps.map((c) => window.ClayAiEdit.buildContext(ed, c));
     if (ctxs.some((c) => !c)) { setAiMessage(t('ai.err.no-element'), true); return; }
     const prompt = window.ClayAiEdit.buildPrompt(ctxs, instruction, window.ClayI18n.getLocale());
@@ -1335,7 +1341,7 @@
       const code = res && res.error;
       if (code === 'cancelled') return finish('');
       const errKey = 'ai.err.' + code;
-      const known = ['not-installed', 'timeout', 'bad-output', 'agent-failed', 'prompt-too-large'].indexOf(code) > -1;
+      const known = ['not-installed', 'timeout', 'bad-output', 'agent-failed', 'prompt-too-large', 'auth', 'no-key', 'no-consent'].indexOf(code) > -1;
       let text = known ? t(errKey, { agent: agentLabel }) : t('ai.err.generic', { error: (res && (res.detail || res.error)) || '' });
       if (res && res.detail && known) text += '\n' + res.detail;
       return finish(text);
@@ -1436,36 +1442,202 @@
   /* ── 设置 ─────────────────────────────
    * 目前只有 AI 一节:本机 agent 的状态(已就绪 / 未登录 / 未安装 / 版本)、测试连接、
    * 首选 agent、超时、自定义可执行文件路径、重新检测。设置存在主进程 userData/ai-settings.json。 */
-  const settingsState = { tests: new Map(), versions: new Map(), busy: false, autoTested: false };
+  const settingsState = { tests: new Map(), versions: new Map(), busy: false, autoTested: false, pane: '' };
 
   function aiStatusOf(agent) {
     const test = settingsState.tests.get(agent.id);
-    if (!agent.available) return { key: 'missing', text: t('settings.ai.status.missing') };
+    if (!agent.available) return agent.kind === 'api'
+      ? { key: 'missing', text: t('settings.ai.status.noKey') }
+      : { key: 'missing', text: t('settings.ai.status.missing') };
+    if (agent.kind === 'api' && !agent.consent) return { key: 'installed', text: t('settings.ai.status.consent') };
     if (test && test.status === 'testing') return { key: 'testing', text: t('settings.ai.status.testing') };
     if (test && test.status === 'ready') return { key: 'ready', text: t('settings.ai.status.ready') };
     if (test && test.status === 'auth') return { key: 'auth', text: t('settings.ai.status.auth') };
     if (test && test.status === 'timeout') return { key: 'error', text: t('settings.ai.status.timeout') };
     if (test && test.status === 'error') return { key: 'error', text: t('settings.ai.status.error') };
-    return { key: 'installed', text: t('settings.ai.status.installed') };
+    return { key: 'installed', text: t(agent.kind === 'api' ? 'settings.ai.status.keySet' : 'settings.ai.status.installed') };
   }
 
-  async function openSettings() {
+  const SETTINGS_PANES = ['general', 'ai', 'keys', 'about'];
+  const REOPEN_SETTINGS_KEY = 'clay.reopenSettings';
+  const SETTINGS_NAV_ICONS = { general: 'sliders', ai: 'sparkle', keys: 'keyboard', about: 'info' };
+
+  /* 设置:左侧分栏。pane 不传就回到这次启动里上次看的那栏(默认“通用”)。 */
+  async function openSettings(pane) {
     openModal('#settings-modal');
+    showSettingsPane(SETTINGS_PANES.indexOf(pane) > -1 ? pane : (settingsState.pane || 'general'));
+  }
+
+  function showSettingsPane(pane) {
+    settingsState.pane = pane;
+    $$('#settings-modal .set-nav [data-pane]').forEach((b) => {
+      const on = b.dataset.pane === pane;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', String(on));
+      const ic = b.querySelector('.set-nav-ic');
+      if (ic && !ic.firstChild) ic.innerHTML = window.icon(SETTINGS_NAV_ICONS[b.dataset.pane] || 'gear', 15);
+      b.onclick = () => showSettingsPane(b.dataset.pane);
+    });
+    $$('#settings-modal .set-pane').forEach((p) => { p.hidden = p.dataset.pane !== pane; });
+    const scroller = $('#settings-modal .set-panes');
+    if (scroller) scroller.scrollTop = 0;
+    if (pane === 'general') renderGeneralSettings();
+    if (pane === 'keys') renderKeySettings();
+    if (pane === 'about') renderAboutSettings();
+    if (pane === 'ai') openAiSettings();
+  }
+
+  async function openAiSettings() {
     renderSettings();
     if (window.clay && window.clay.aiAgents) {
       await loadAiAgents();
       renderSettings();
       fillAiVersions();
-      // 本次启动第一次打开设置:所有已安装的 agent 同时测一遍,每行结果先到先显示
+      // 本次启动第一次打开 AI 设置:所有已安装的 agent 同时测一遍,每行结果先到先显示
       if (!settingsState.autoTested) { settingsState.autoTested = true; testAllAiAgents(); }
     }
+  }
+
+  /* ── 设置 › 通用 ── */
+  function settingsSelect(id, label, options, value, onchange) {
+    const row = document.createDocumentFragment();
+    const l = document.createElement('label');
+    l.htmlFor = id;
+    l.textContent = label;
+    const sel = document.createElement('select');
+    sel.id = id;
+    options.forEach(([v, text]) => {
+      const o = document.createElement('option');
+      o.value = v;
+      o.textContent = text;
+      sel.appendChild(o);
+    });
+    sel.value = value;
+    sel.onchange = () => onchange(sel.value);
+    row.append(l, sel);
+    return row;
+  }
+
+  function renderGeneralSettings() {
+    const mount = $('#settings-general');
+    if (!mount) return;
+    mount.replaceChildren();
+    const grid = document.createElement('div');
+    grid.className = 'set-grid';
+    const I18N = window.ClayI18n;
+    grid.appendChild(settingsSelect('set-locale', t('settings.general.language'),
+      [['zh-CN', '中文'], ['en-US', 'English']], I18N.getLocale(), (v) => {
+        // 换语言会整页重载:记一下,重载后把设置窗口原样打开
+        try { sessionStorage.setItem(REOPEN_SETTINGS_KEY, 'general'); } catch (e) { /* ignore */ }
+        I18N.setLocale(v);
+      }));
+    grid.appendChild(settingsSelect('set-theme', t('settings.general.theme'),
+      [['dark', t('settings.general.themeDark')], ['light', t('settings.general.themeLight')], ['system', t('settings.general.themeSystem')]],
+      themePref(), (v) => setThemePref(v)));
+    const followLabel = document.createElement('span');
+    followLabel.className = 'set-grid-label';
+    followLabel.textContent = t('settings.general.followPage');
+    const follow = document.createElement('label');
+    follow.className = 'set-check';
+    follow.innerHTML = '<input type="checkbox" id="set-follow-page"><span></span>';
+    follow.querySelector('input').checked = followPageTheme();
+    follow.querySelector('span').textContent = t('settings.general.followPageHint');
+    follow.querySelector('input').onchange = (e) => {
+      try { localStorage.setItem(FOLLOW_PAGE_KEY, e.target.checked ? '1' : '0'); } catch (err) { /* 无痕 */ }
+      refreshTheme();
+    };
+    grid.append(followLabel, follow);
+    mount.appendChild(grid);
+    const note = document.createElement('p');
+    note.className = 'set-note';
+    note.textContent = t('settings.general.note');
+    mount.appendChild(note);
+  }
+
+  /* ── 设置 › 快捷键(只读) ── */
+  function renderKeySettings() {
+    const mount = $('#settings-keys');
+    if (!mount || mount.childElementCount) return;
+    const mod = isWindows ? 'Ctrl+' : '⌘';
+    const shift = isWindows ? 'Shift+' : '⇧';
+    const groups = [
+      ['settings.keys.file', [
+        [mod + 'O', 'settings.keys.open'], [shift + mod + 'V', 'settings.keys.paste'],
+        [mod + 'S', 'settings.keys.save'], [shift + mod + 'S', 'settings.keys.saveAs'],
+        [mod + 'P', 'settings.keys.exportPdf'], [mod + 'E', 'settings.keys.copyCode'],
+        [mod + ',', 'settings.keys.settings'],
+      ]],
+      ['settings.keys.edit', [
+        [mod + 'Z', 'settings.keys.undo'], [shift + mod + 'Z', 'settings.keys.redo'],
+        [mod + 'C', 'settings.keys.copyEl'], [mod + 'V', 'settings.keys.pasteEl'],
+        [isWindows ? 'Delete' : '⌫', 'settings.keys.delete'],
+        [(isWindows ? 'Shift / Ctrl' : '⇧ / ⌘') + ' + ' + t('settings.keys.click'), 'settings.keys.multi'],
+        [mod + '↩', 'settings.keys.aiSubmit'], ['Esc', 'settings.keys.close'],
+      ]],
+      ['settings.keys.view', [
+        [shift + mod + 'R', 'settings.keys.run'],
+      ]],
+    ];
+    groups.forEach(([title, rows]) => {
+      const h = document.createElement('div');
+      h.className = 'set-row-head';
+      h.textContent = t(title);
+      mount.appendChild(h);
+      const table = document.createElement('div');
+      table.className = 'set-keys';
+      rows.forEach(([keys, label]) => {
+        const r = document.createElement('div');
+        r.className = 'set-key-row';
+        r.innerHTML = '<span></span><kbd></kbd>';
+        r.firstChild.textContent = t(label);
+        r.lastChild.textContent = keys;
+        table.appendChild(r);
+      });
+      mount.appendChild(table);
+    });
+  }
+
+  /* ── 设置 › 关于 ── */
+  async function renderAboutSettings() {
+    const mount = $('#settings-about');
+    if (!mount) return;
+    let info = null;
+    try { info = window.clay && window.clay.appInfo ? await window.clay.appInfo() : null; } catch (e) { info = null; }
+    mount.replaceChildren();
+    const head = document.createElement('div');
+    head.className = 'set-about-head';
+    head.innerHTML = '<div class="set-about-name">Clay</div><div class="set-about-ver"></div>';
+    head.querySelector('.set-about-ver').textContent = info
+      ? t('settings.about.version', { version: info.version }) + ' · ' + t(info.store ? 'settings.about.store' : 'settings.about.direct')
+      : t('settings.about.web');
+    mount.appendChild(head);
+    if (info) {
+      const meta = document.createElement('p');
+      meta.className = 'set-note set-about-meta';
+      meta.textContent = [info.platform + ' ' + info.arch, 'Electron ' + info.electron, 'Chromium ' + info.chrome].join(' · ');
+      mount.appendChild(meta);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'set-about-actions';
+    const button = (key, onclick) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn-soft btn-sm';
+      b.textContent = t(key);
+      b.onclick = onclick;
+      actions.appendChild(b);
+      return b;
+    };
+    if (info && info.store) button('settings.about.privacy', () => window.clay.openInfoPage('privacy'));
+    if (info) button('settings.about.notices', () => window.clay.openInfoPage('notices'));
+    mount.appendChild(actions);
   }
 
   /* 版本号:每个 agent 单独、同时去问,谁先回来先显示。 */
   function fillAiVersions() {
     if (!(window.clay && window.clay.aiVersion)) return;
     aiAgentsAvailable().forEach((a) => {
-      if (a.version || settingsState.versions.has(a.id)) return;
+      if (a.kind === 'api' || a.version || settingsState.versions.has(a.id)) return;
       window.clay.aiVersion(a.id).then((v) => {
         settingsState.versions.set(a.id, v || '');
         refreshAgentRow(a.id);
@@ -1473,8 +1645,10 @@
     });
   }
 
-  function testAllAiAgents() {
+  function testAllAiAgents(kind) {
     aiAgentsAvailable().forEach((a) => {
+      if (kind === 'cli' && a.kind === 'api') return;
+      if (a.kind === 'api' && !a.consent) return;   // 没同意前不往外发任何东西
       if ((settingsState.tests.get(a.id) || {}).status !== 'testing') testAiAgent(a.id);
     });
   }
@@ -1527,7 +1701,35 @@
     timeout.onchange = () => saveAiSettings({ timeoutSec: Number(timeout.value) });
     mount.appendChild(prefs);
 
-    // agent 列表
+    const cliAgents = (aiState.agents || []).filter((a) => a.kind !== 'api');
+    const apiAgents = (aiState.agents || []).filter((a) => a.kind === 'api');
+
+    // API 直连(商店版也能用)
+    if (apiAgents.length) {
+      const apiHead = document.createElement('div');
+      apiHead.className = 'set-row-head';
+      apiHead.innerHTML = '<span></span>';
+      apiHead.querySelector('span').textContent = t('settings.ai.api');
+      mount.appendChild(apiHead);
+      const apiList = document.createElement('div');
+      apiList.className = 'set-agents';
+      apiAgents.forEach((a) => apiList.appendChild(buildAgentRow(a)));
+      mount.appendChild(apiList);
+      const apiNote = document.createElement('p');
+      apiNote.className = 'set-note';
+      apiNote.textContent = t('settings.ai.apiHow');
+      mount.appendChild(apiNote);
+    }
+
+    if (!aiState.cliSupported) {
+      const p = document.createElement('p');
+      p.className = 'set-note';
+      p.textContent = t('settings.ai.cliUnsupported');
+      mount.appendChild(p);
+      return;
+    }
+
+    // 本机 agent 列表
     const head = document.createElement('div');
     head.className = 'set-row-head';
     head.innerHTML = '<span></span><div class="set-head-actions"><button type="button" class="btn btn-soft btn-sm" id="set-ai-test-all"></button>' +
@@ -1535,9 +1737,10 @@
     head.querySelector('span').textContent = t('settings.ai.agents');
     const testAll = head.querySelector('#set-ai-test-all');
     testAll.textContent = t('settings.ai.testAll');
-    testAll.hidden = !available.length;
-    testAll.disabled = settingsState.busy || available.some((x) => (settingsState.tests.get(x.id) || {}).status === 'testing');
-    testAll.onclick = () => testAllAiAgents();
+    const cliAvailable = available.filter((a) => a.kind !== 'api');
+    testAll.hidden = !cliAvailable.length;
+    testAll.disabled = settingsState.busy || cliAvailable.some((x) => (settingsState.tests.get(x.id) || {}).status === 'testing');
+    testAll.onclick = () => testAllAiAgents('cli');
     const refresh = head.querySelector('#set-ai-refresh');
     refresh.textContent = settingsState.busy ? t('settings.ai.refreshing') : t('settings.ai.refresh');
     refresh.disabled = settingsState.busy;
@@ -1546,7 +1749,7 @@
 
     const list = document.createElement('div');
     list.className = 'set-agents';
-    (aiState.agents || []).forEach((a) => list.appendChild(buildAgentRow(a)));
+    cliAgents.forEach((a) => list.appendChild(buildAgentRow(a)));
     mount.appendChild(list);
 
     const how = document.createElement('p');
@@ -1555,7 +1758,136 @@
     mount.appendChild(how);
   }
 
+  /* API 直连那一行:Key 只写不读(主进程只回末四位),模型可选。 */
+  function buildApiRow(a) {
+    const st = aiStatusOf(a);
+    const test = settingsState.tests.get(a.id);
+    const row = document.createElement('div');
+    row.className = 'set-agent set-api';
+    row.dataset.agent = a.id;
+    row.innerHTML =
+      '<div class="set-agent-main"><span class="set-dot"></span><b></b><span class="set-ver"></span>' +
+        '<span class="set-status"></span></div>' +
+      '<div class="set-api-fields">' +
+        '<input type="password" class="set-key" autocomplete="off" spellcheck="false">' +
+        '<button type="button" class="btn btn-soft btn-sm set-key-save"></button>' +
+        '<button type="button" class="btn btn-soft btn-sm set-key-clear"></button>' +
+        '<select class="set-model"></select></div>' +
+      '<div class="set-agent-detail" hidden></div>' +
+      '<div class="set-consent"><span></span><button type="button" class="set-link set-consent-toggle"></button></div>' +
+      '<div class="set-agent-actions">' +
+        '<button type="button" class="btn btn-soft btn-sm set-test"></button>' +
+        '<button type="button" class="btn btn-soft btn-sm set-key-link"></button>' +
+        '<button type="button" class="btn btn-soft btn-sm set-privacy-link"></button></div>';
+    row.querySelector('.set-dot').className = 'set-dot ' + st.key;
+    row.querySelector('b').textContent = a.label;
+    row.querySelector('.set-ver').textContent = a.available ? a.keyHint || '' : '';
+    row.querySelector('.set-status').textContent = st.text;
+    row.querySelector('.set-status').className = 'set-status ' + st.key;
+    const input = row.querySelector('.set-key');
+    input.placeholder = a.available ? t('settings.ai.keyReplace') : t('settings.ai.keyPlaceholder');
+    input.setAttribute('aria-label', t('settings.ai.keyLabel', { agent: a.label }));
+    const save = row.querySelector('.set-key-save');
+    save.textContent = t('settings.ai.keySave');
+    save.disabled = true;
+    input.oninput = () => { save.disabled = !input.value.trim(); };
+    input.onkeydown = (e) => { if (e.key === 'Enter' && input.value.trim()) { e.preventDefault(); saveApiKey(a.id, input.value); } };
+    save.onclick = () => saveApiKey(a.id, input.value);
+    const clear = row.querySelector('.set-key-clear');
+    clear.textContent = t('settings.ai.keyClear');
+    clear.hidden = !a.available;
+    clear.onclick = () => saveApiKey(a.id, '');
+    const model = row.querySelector('.set-model');
+    model.setAttribute('aria-label', t('settings.ai.model'));
+    (a.models || []).forEach((m) => {
+      const o = document.createElement('option');
+      o.value = m;
+      o.textContent = m;
+      model.appendChild(o);
+    });
+    model.value = a.model || '';
+    model.onchange = () => { a.model = model.value; saveAiSettings({ models: { [a.id]: model.value } }); };
+    const detail = row.querySelector('.set-agent-detail');
+    const hint = st.key === 'auth' ? t('settings.ai.keyAuthHint', { agent: a.label }) : aiShortDetail(test && test.detail);
+    if (hint) { detail.hidden = false; detail.textContent = hint; }
+    const testBtn = row.querySelector('.set-test');
+    testBtn.textContent = t('settings.ai.test');
+    testBtn.hidden = !a.available;
+    testBtn.disabled = st.key === 'testing';
+    testBtn.onclick = async () => { if (await ensureApiConsent(a.id)) testAiAgent(a.id); else renderSettings(); };
+    const consent = row.querySelector('.set-consent');
+    consent.querySelector('span').textContent = t(a.consent ? 'settings.ai.consentOn' : 'settings.ai.consentOff', { agent: a.label });
+    const toggle = consent.querySelector('.set-consent-toggle');
+    toggle.textContent = t(a.consent ? 'settings.ai.consentRevoke' : 'settings.ai.consentGive');
+    toggle.onclick = async () => {
+      if (a.consent) { await setApiConsent(a.id, false); toast(t('settings.ai.consentRevoked', { agent: a.label })); }
+      else await ensureApiConsent(a.id);
+      renderSettings();
+    };
+    const privacy = row.querySelector('.set-privacy-link');
+    privacy.textContent = t('settings.ai.privacy', { agent: a.label });
+    privacy.hidden = !(a.privacyUrl && window.clay && window.clay.aiOpenKeyPage);
+    privacy.onclick = () => window.clay.aiOpenKeyPage(a.id, 'privacy');
+    const link = row.querySelector('.set-key-link');
+    link.textContent = t('settings.ai.keyGet');
+    link.hidden = !(a.keyUrl && window.clay && window.clay.aiOpenKeyPage);
+    link.onclick = () => window.clay.aiOpenKeyPage(a.id);
+    return row;
+  }
+
+  /* 发给第三方 AI 前的明确同意(App Review 5.1.2(i)):首次用某家 API 前问一次,可在设置里撤回。 */
+  async function ensureApiConsent(id) {
+    const a = (aiState.agents || []).find((x) => x.id === id);
+    if (!a || a.kind !== 'api' || a.consent) return true;
+    const choice = await confirmBox({
+      type: 'question',
+      buttons: [t('ai.consent.cancel'), t('ai.consent.agree')],
+      defaultId: 1,
+      cancelId: 0,
+      message: t('ai.consent.title', { agent: a.label }),
+      detail: t('ai.consent.detail', { agent: a.label, host: a.host || '' }),
+    });
+    if (choice !== 1) return false;
+    await setApiConsent(id, true);
+    return true;
+  }
+
+  async function setApiConsent(id, on) {
+    let res = null;
+    try { res = await window.clay.aiSettings({ consent: { [id]: on } }); } catch (e) { res = null; }
+    if (res && res.settings) aiState.settings = res.settings;
+    const a = (aiState.agents || []).find((x) => x.id === id);
+    if (a) a.consent = !!(res && res.settings && res.settings.consent && res.settings.consent[id]);
+    if (!on) settingsState.tests.delete(id);
+  }
+
+  async function saveApiKey(id, key) {
+    if (!(window.clay && window.clay.aiSetKey)) return;
+    if (key && key.trim() && !(await ensureApiConsent(id))) { toast(t('ai.consent.declined')); return; }
+    let res = null;
+    try { res = await window.clay.aiSetKey(id, key); } catch (e) { res = null; }
+    if (!res || !res.ok) { toast(t(res && res.error === 'bad-key' ? 'settings.ai.keyBad' : 'settings.ai.keyFailed')); return; }
+    const list = aiState.agents || [];
+    const i = list.findIndex((x) => x.id === id);
+    const entry = Object.assign({}, res);
+    delete entry.ok;
+    if (i > -1) list[i] = Object.assign({}, list[i], entry);
+    settingsState.tests.delete(id);
+    renderSettings();
+    if (res.available) {
+      toast(t('settings.ai.keySaved', { agent: res.label }));
+      testAiAgent(id);
+      if (editor) {
+        const sel = editor.getSelected();
+        if (sel) editor.trigger('component:selected', sel);
+      }
+    } else {
+      toast(t('settings.ai.keyCleared', { agent: res.label }));
+    }
+  }
+
   function buildAgentRow(a) {
+    if (a.kind === 'api') return buildApiRow(a);
     const st = aiStatusOf(a);
     const test = settingsState.tests.get(a.id);
     const row = document.createElement('div');
@@ -2417,7 +2749,7 @@
     $('#sidebar').hidden = true;
     // 主页没有页面可跟随,回到用户自己的偏好
     // 默认值必须和启动时一致(无偏好 = 深色),否则首次“开页面 → 回主页”会莫名变浅色
-    applyTheme(localStorage.getItem('clay-theme') === 'light');
+    applyTheme(preferredLight());
     refreshSelectionUI();
     renderTabs();
     await renderHome(version);
@@ -2427,6 +2759,38 @@
   /* ── 主题 ──────────────────────────────────
    * 编辑器皮肤跟着画布里页面的配色走:页面是深色的,编辑器就深色,
    * 免得深色作品四周围着一圈刺眼的白边。 */
+  /* 界面主题偏好:dark / light / system;另有“打开页面时跟随页面明暗”(默认开)。 */
+  const THEME_KEY = 'clay-theme';
+  const FOLLOW_PAGE_KEY = 'clay-theme-follow-page';
+  const systemLight = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+  function themePref() {
+    let v = null;
+    try { v = localStorage.getItem(THEME_KEY); } catch (e) { v = null; }
+    return v === 'light' || v === 'system' ? v : 'dark';
+  }
+  function preferredLight() {
+    const p = themePref();
+    return p === 'light' || (p === 'system' && !!(systemLight && systemLight.matches));
+  }
+  function followPageTheme() {
+    try { return localStorage.getItem(FOLLOW_PAGE_KEY) !== '0'; } catch (e) { return true; }
+  }
+  function setThemePref(v) {
+    try { localStorage.setItem(THEME_KEY, v); } catch (e) { /* 无痕 */ }
+    // 设置里改的是全局偏好:清掉当前页面上手动定的明暗,让新偏好立刻生效
+    const d = docs.find((x) => x.id === activeDocId);
+    if (d && d.theme) { d.theme = ''; persist(); }
+    refreshTheme();
+  }
+  function refreshTheme() {
+    const d = docs.find((x) => x.id === activeDocId);
+    if (d && editor) syncThemeToPage(editor, d, 0);
+    else applyTheme(preferredLight());
+  }
+  if (systemLight && systemLight.addEventListener) {
+    systemLight.addEventListener('change', () => { if (themePref() === 'system') refreshTheme(); });
+  }
+
   function applyTheme(light) {
     const btn = $('#btn-theme');
     document.body.classList.toggle('light', light);
@@ -2463,14 +2827,15 @@
   }
 
   // 页面渲染完(Tailwind 现场编译也得等)再判色,否则量到的是中间态
-  function syncThemeToPage(ed, doc) {
+  function syncThemeToPage(ed, doc, delay) {
     setTimeout(() => {
       if (!doc || doc.id !== activeDocId) return;   // 期间切走了就别乱改
       if (doc.theme) { applyTheme(doc.theme === 'light'); return; }  // 用户手动定过就听他的
+      if (!followPageTheme()) { applyTheme(preferredLight()); return; }
       // 自动跟随不落盘:doc.theme 只留给用户手动的选择,
       // 否则第一次自动识别就把字段占了,之后永远分不清是"他选的"还是"我猜的"
       applyTheme(!pageIsDark(ed));
-    }, 700);
+    }, delay === undefined ? 700 : delay);
   }
 
   /* ── 手绘标注:箭头指向工具栏真实按钮 ──────────
@@ -4033,10 +4398,10 @@
     // 深浅色切换。手动切时:若当前有打开的页面,把选择记在这个页面上
     // (下次切回这个标签页还是你选的那样,不会被自动识别覆盖)
     const themeBtn = $('#btn-theme');
-    applyTheme(localStorage.getItem('clay-theme') === 'light');
+    applyTheme(preferredLight());
     themeBtn.onclick = () => {
       const light = !document.body.classList.contains('light');
-      localStorage.setItem('clay-theme', light ? 'light' : 'dark');
+      try { localStorage.setItem(THEME_KEY, light ? 'light' : 'dark'); } catch (e) { /* 无痕 */ }
       applyTheme(light);
       const d = docs.find((x) => x.id === activeDocId);
       if (d) d.theme = light ? 'light' : 'dark';
@@ -4095,6 +4460,10 @@
 
   wireUI();
   wireUpdates();
+  try {
+    const reopen = sessionStorage.getItem(REOPEN_SETTINGS_KEY);
+    if (reopen) { sessionStorage.removeItem(REOPEN_SETTINGS_KEY); openSettings(reopen); }
+  } catch (e) { /* ignore */ }
   if (window.clay && window.clay.onSourceChanged) window.clay.onSourceChanged(queueSourceChange);
   if (window.clay && window.clay.onRequestClose) window.clay.onRequestClose(handleCloseRequest);
   if (window.clay && window.clay.onCloseCancelled) window.clay.onCloseCancelled(() => {
