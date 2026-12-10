@@ -47,6 +47,9 @@ contextBridge.exposeInMainWorld('clay', {
     ipcRenderer.on('clay:source-changed', handler);
     return () => ipcRenderer.removeListener('clay:source-changed', handler);
   },
+  aiAgents: () => ipcRenderer.invoke('clay:ai-agents'),
+  aiRun: (agentId, prompt, requestId) => ipcRenderer.invoke('clay:ai-run', agentId, prompt, requestId),
+  aiCancel: (requestId) => ipcRenderer.invoke('clay:ai-cancel', requestId),
   confirm: (opts) => ipcRenderer.invoke('clay:confirm', opts),
   saveWorkspace: (json) => ipcRenderer.invoke('clay:save-workspace', json),
   // 关窗瞬间用同步通道,否则异步 IPC 还没往返完窗口就没了

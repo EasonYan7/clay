@@ -43,6 +43,7 @@ function inspectMain(platform, preferences, workArea = { width: 1920, height: 10
         ? { createUpdater: () => { throw new Error('Store builds must not create a DMG updater'); } }
         : require('../updater');
       if (name === './sandbox-folders') return require('../sandbox-folders');
+      if (name === './ai-agents') return require('../ai-agents');
       if (name === 'fs' && preferences !== undefined) return {
         ...fs,
         readFileSync: (filePath, ...args) => path.basename(filePath) === 'window-state.json'
@@ -91,7 +92,7 @@ async function checkStoreSaveAsWithoutExistingCapability() {
     },
   };
   const context = {
-    require: (name) => name === 'electron' ? electron : name === './sandbox-folders'
+    require: (name) => name === 'electron' ? electron : name === './ai-agents' ? require('../ai-agents') : name === './sandbox-folders'
       ? require('../sandbox-folders') : name === './updater' ? require('../updater') : require(name),
     process: { platform: 'darwin', mas: true, env: {}, pid: process.pid },
     __dirname: appDir,

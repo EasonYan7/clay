@@ -841,6 +841,7 @@
     'tlb-clone': t('toolbarTip.clone'),
     'clay:add-empty': t('toolbarTip.add'),
     'tlb-delete': t('toolbarTip.delete'),
+    'clay:ai-edit': t('toolbarTip.ai'),
   };
 
   function tipForToolbarItem(el) {
@@ -914,6 +915,7 @@
     enableDirectDrag(ed);
     enableImageReplace(ed);
     enableAddEmpty(ed);
+    enableAiEdit(ed);
     enableCanvasFileDrop(ed);
   }
 
@@ -959,6 +961,375 @@
       comp.set('toolbar', tb.slice());   // 换新数组引用,触发工具栏重渲染
     });
   }
+
+  /* ── AI 修改 ─────────────────────────────
+   * 选中元素 → 工具栏 ✨ → 描述修改 → 本地 agent 返回 JSON 补丁 → 一次撤销即可还原。
+   * agent 列表只在启动时探测一次;商店版 / 未装任何 agent 时不显示按钮。
+   * 可以多选(⇧ 点击)后一次描述改一组元素;每次提交是一个独立任务,互不等待,
+   * 任务之间的元素可以重叠(先改 ABC、再改 BCD)。
+   * 弹层只是“当前选中这组元素”的视图;任务状态在 aiState.jobs 里,画布上用一层覆盖框标出。 */
+  const AI_MAX_ELEMENTS = 20;
+  const AI_AGENT_KEY = 'clay.aiAgent';
+  const aiState = {
+    agents: null, loading: null, pop: null, comp: null,
+    comps: [],                // 弹层当前对应的那组组件
+    jobs: new Map(),          // requestId -> { comps, key, agentLabel, instruction, ed, docId }
+    errors: new Map(),        // 组件集合 key -> 上一次失败的提示(重新打开弹层时还看得到)
+    layer: null, raf: 0,
+  };
+  const aiHistoryLabels = new WeakMap();   // 撤销动作对象 -> 历史面板标签
+
+  function loadAiAgents() {
+    if (aiState.loading) return aiState.loading;
+    if (!(window.clay && window.clay.aiAgents)) {
+      aiState.agents = [];
+      aiState.loading = Promise.resolve([]);
+      return aiState.loading;
+    }
+    aiState.loading = window.clay.aiAgents().then((res) => {
+      aiState.agents = res && res.supported ? (res.agents || []) : [];
+      aiState.supported = !!(res && res.supported);
+      return aiState.agents;
+    }).catch(() => { aiState.agents = []; return []; });
+    return aiState.loading;
+  }
+
+  function aiAgentsAvailable() {
+    return (aiState.agents || []).filter((a) => a.available);
+  }
+
+  /* getGroupedStack() 每次都生成新的普通对象,只能按 index 回查栈里的 Backbone 模型。 */
+  function aiHistoryLabel(actions) {
+    if (!editor) return '';
+    const stack = editor.UndoManager.getStack();
+    for (let i = actions.length - 1; i >= 0; i--) {
+      const a = actions[i];
+      const model = a && typeof a.index === 'number' ? stack.at(a.index) : null;
+      const label = model && aiHistoryLabels.get(model);
+      if (label) return label;
+    }
+    return '';
+  }
+
+  function aiTargets(ed) {
+    const wrapper = ed.getWrapper();
+    return ed.getSelectedAll().filter((c) => c && c !== wrapper && !window.ClaySvgEditor.isEditable(c));
+  }
+
+  function aiKey(comps) {
+    return comps.map((c) => c.cid).sort().join(',');
+  }
+
+  function aiJobFor(comps) {
+    const key = aiKey(comps);
+    for (const job of aiState.jobs.values()) if (job.key === key) return job;
+    return null;
+  }
+
+  function enableAiEdit(ed) {
+    ed.Commands.add('clay:ai-edit', {
+      run(editor) {
+        const sel = aiTargets(editor);
+        if (sel.length) openAiPopover(editor, sel);
+      },
+    });
+    const addButton = (comp) => {
+      if (!comp || comp === ed.getWrapper()) return;
+      if (window.ClaySvgEditor.isEditable(comp)) return;
+      if (!aiState.supported) return;   // 商店版 / Windows:不加按钮
+      const tb = comp.get('toolbar');
+      if (!tb || !tb.length) return;
+      if (tb.some((x) => x.command === 'clay:ai-edit')) return;
+      const i = tb.findIndex((x) => x.command === 'tlb-delete');
+      tb.splice(i > -1 ? i : tb.length, 0, { label: window.icon('sparkle', 16), command: 'clay:ai-edit' });
+      comp.set('toolbar', tb.slice());
+    };
+    ed.on('component:selected', addButton);
+    // 探测是异步的(要问一次登录 shell):探测完成时已选中的元素补上按钮
+    loadAiAgents().then(() => addButton(ed.getSelected()));
+    // 选中别的元素时弹层收起;进行中的任务继续跑,画布上的覆盖框标着它。
+    ed.on('component:deselected', () => closeAiPopover());
+    ed.on('component:selected', () => { if (aiState.pop && !aiState.pop.hidden) closeAiPopover(); });
+  }
+
+  function ensureAiPopover() {
+    if (aiState.pop) return aiState.pop;
+    const pop = document.createElement('div');
+    pop.id = 'ai-pop';
+    pop.hidden = true;
+    pop.innerHTML =
+      '<div class="ai-head">' + window.icon('sparkle', 14) + '<span class="ai-title"></span>' +
+        '<select class="ai-agent"></select>' +
+        '<button class="ai-x" type="button">' + window.icon('close', 12) + '</button></div>' +
+      '<textarea class="ai-input" rows="3"></textarea>' +
+      '<div class="ai-msg" hidden></div>' +
+      '<div class="ai-foot"><span class="ai-hint"></span>' +
+        '<button class="ai-cancel" type="button" hidden></button>' +
+        '<button class="ai-go" type="button"></button></div>';
+    document.body.appendChild(pop);
+    pop.querySelector('.ai-title').textContent = t('toolbarTip.ai');
+    pop.querySelector('.ai-agent').title = t('ai.agent');
+    pop.querySelector('.ai-input').placeholder = t('ai.placeholder');
+    pop.querySelector('.ai-hint').textContent = t('ai.hint');
+    pop.querySelector('.ai-go').textContent = t('ai.submit');
+    pop.querySelector('.ai-cancel').textContent = t('ai.cancel');
+    pop.querySelector('.ai-x').title = t('ai.close');
+    pop.querySelector('.ai-x').onclick = () => closeAiPopover();
+    pop.querySelector('.ai-cancel').onclick = () => cancelAiRun(aiState.comps);
+    pop.querySelector('.ai-go').onclick = () => submitAiEdit();
+    pop.querySelector('.ai-agent').onchange = (e) => {
+      try { localStorage.setItem(AI_AGENT_KEY, e.target.value); } catch (err) { /* 无痕环境 */ }
+    };
+    pop.addEventListener('keydown', (e) => {
+      e.stopPropagation();   // 不让 Delete/⌘Z 等快捷键落到画布上
+      if (e.key === 'Escape') closeAiPopover();
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submitAiEdit(); }
+    });
+    aiState.pop = pop;
+    return pop;
+  }
+
+  function positionAiPopover() {
+    const pop = aiState.pop;
+    if (!pop || pop.hidden) return;
+    const bar = document.querySelector('.gjs-toolbar');
+    const frame = document.querySelector('.gjs-frame');
+    const anchor = (bar && bar.offsetParent !== null ? bar : frame).getBoundingClientRect();
+    const w = pop.offsetWidth;
+    const h = pop.offsetHeight;
+    const vw = document.documentElement.clientWidth;
+    const vh = document.documentElement.clientHeight;
+    let top = anchor.bottom + 8;
+    if (top + h > vh - 8) top = Math.max(8, anchor.top - h - 8);
+    const left = Math.max(8, Math.min(anchor.right - w, vw - w - 8));
+    pop.style.top = top + 'px';
+    pop.style.left = left + 'px';
+  }
+
+  async function openAiPopover(ed, comps) {
+    const pop = ensureAiPopover();
+    aiState.comps = comps;
+    aiState.comp = comps[comps.length - 1];
+    await loadAiAgents();
+    const agents = aiAgentsAvailable();
+    const select = pop.querySelector('.ai-agent');
+    select.innerHTML = '';
+    agents.forEach((a) => {
+      const o = document.createElement('option');
+      o.value = a.id;
+      o.textContent = a.label;
+      select.appendChild(o);
+    });
+    let saved = '';
+    try { saved = localStorage.getItem(AI_AGENT_KEY) || ''; } catch (e) { /* ignore */ }
+    if (agents.some((a) => a.id === saved)) select.value = saved;
+    select.hidden = agents.length < 1;
+    pop.querySelector('.ai-input').disabled = !agents.length;
+    pop.querySelector('.ai-go').disabled = !agents.length;
+    pop.hidden = false;
+    renderAiPopover();
+    if (agents.length && !aiJobFor(comps)) pop.querySelector('.ai-input').focus();
+  }
+
+  /* 弹层按“当前元素有没有任务”重画:有任务就显示它的描述和进行中状态。 */
+  function renderAiPopover() {
+    const pop = aiState.pop;
+    if (!pop || pop.hidden) return;
+    const comps = aiState.comps;
+    const key = aiKey(comps);
+    const job = aiJobFor(comps);
+    const input = pop.querySelector('.ai-input');
+    pop.querySelector('.ai-title').textContent = comps.length > 1
+      ? t('ai.titleMulti', { n: comps.length }) : t('toolbarTip.ai');
+    if (!aiAgentsAvailable().length) {
+      setAiBusy(false);
+      setAiMessage(t('ai.noAgents'), true);
+      return;
+    }
+    if (job) {
+      input.value = job.instruction;
+      setAiBusy(true, job.agentLabel);
+    } else {
+      if (pop.__clayShownFor !== key) input.value = '';
+      setAiBusy(false);
+      const err = comps.length > AI_MAX_ELEMENTS
+        ? t('ai.err.too-many', { max: AI_MAX_ELEMENTS }) : aiState.errors.get(key);
+      setAiMessage(err || '', !!err);
+      pop.querySelector('.ai-go').disabled = comps.length > AI_MAX_ELEMENTS;
+    }
+    pop.__clayShownFor = key;
+    positionAiPopover();
+  }
+
+  function closeAiPopover() {
+    if (aiState.pop) aiState.pop.hidden = true;
+    aiState.comp = null;
+    aiState.comps = [];
+  }
+
+  function setAiMessage(text, isError) {
+    const msg = aiState.pop && aiState.pop.querySelector('.ai-msg');
+    if (!msg) return;
+    msg.textContent = text || '';
+    msg.hidden = !text;
+    msg.classList.toggle('error', !!isError);
+    positionAiPopover();
+  }
+
+  function setAiBusy(busy, agentLabel) {
+    const pop = aiState.pop;
+    if (!pop) return;
+    pop.classList.toggle('busy', !!busy);
+    pop.querySelector('.ai-input').readOnly = !!busy;
+    pop.querySelector('.ai-agent').disabled = !!busy;
+    pop.querySelector('.ai-go').hidden = !!busy;
+    pop.querySelector('.ai-cancel').hidden = !busy;
+    if (busy) setAiMessage(t('ai.running', { agent: agentLabel }), false);
+  }
+
+  function cancelAiRun(comps) {
+    const job = comps && comps.length && aiJobFor(comps);
+    if (!job) return;
+    aiState.jobs.delete(job.requestId);
+    if (window.clay && window.clay.aiCancel) window.clay.aiCancel(job.requestId).catch(() => {});
+    renderAiBusyLayer();
+    renderAiPopover();
+  }
+
+  /* 画布上给进行中的元素套一个虚线框 + “AI 修改中”标签。放在主文档里而不是 iframe 里,
+   * 不碰画布 DOM,也就不可能被导出或被画布自愈冲掉;点标签回到那个元素。 */
+  function renderAiBusyLayer() {
+    if (!aiState.layer) {
+      const layer = document.createElement('div');
+      layer.id = 'ai-busy-layer';
+      document.body.appendChild(layer);
+      aiState.layer = layer;
+    }
+    const layer = aiState.layer;
+    const frame = document.querySelector('.gjs-frame');
+    const byComp = new Map();   // 同一个元素可能在几个任务里:只画一个框,标签带任务数
+    aiState.jobs.forEach((job) => {
+      if (job.ed !== editor || job.docId !== activeDocId) return;
+      job.comps.forEach((comp) => {
+        const el = comp.getEl && comp.getEl();
+        if (!el || !el.isConnected) return;
+        const hit = byComp.get(comp) || { el, jobs: [] };
+        hit.jobs.push(job);
+        byComp.set(comp, hit);
+      });
+    });
+    const live = [...byComp.entries()];
+    layer.hidden = !live.length || !frame;
+    if (layer.hidden) { cancelAnimationFrame(aiState.raf); aiState.raf = 0; layer.replaceChildren(); return; }
+    const fr = frame.getBoundingClientRect();
+    Object.assign(layer.style, { left: fr.left + 'px', top: fr.top + 'px', width: fr.width + 'px', height: fr.height + 'px' });
+    while (layer.children.length > live.length) layer.lastChild.remove();
+    while (layer.children.length < live.length) {
+      const box = document.createElement('div');
+      box.className = 'ai-busy-box';
+      const tag = document.createElement('button');
+      tag.type = 'button';
+      tag.className = 'ai-busy-tag';
+      tag.innerHTML = window.icon('sparkle', 12) + '<span></span>';
+      tag.onclick = () => { if (box.__clayJob && editor) editor.select(box.__clayJob.comps.filter((c) => c.parent())); };
+      box.appendChild(tag);
+      layer.appendChild(box);
+    }
+    live.forEach(([, hit], i) => {
+      const box = layer.children[i];
+      const r = hit.el.getBoundingClientRect();
+      box.__clayJob = hit.jobs[hit.jobs.length - 1];
+      Object.assign(box.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+      box.querySelector('span').textContent = hit.jobs.length > 1 ? t('ai.badge') + ' ×' + hit.jobs.length : t('ai.badge');
+    });
+    // 画布会滚动、元素会被别的修改挤动:有任务时每帧跟一次位置。
+    cancelAnimationFrame(aiState.raf);
+    aiState.raf = requestAnimationFrame(() => { aiState.raf = 0; renderAiBusyLayer(); });
+  }
+
+  async function submitAiEdit() {
+    const pop = aiState.pop;
+    const ed = editor;
+    const comps = aiState.comps.slice();
+    if (!pop || !ed || !comps.length || aiJobFor(comps)) return;
+    if (comps.length > AI_MAX_ELEMENTS) return;
+    const instruction = pop.querySelector('.ai-input').value.trim();
+    if (!instruction) return;
+    const key = aiKey(comps);
+    if (comps.some((c) => !c.getEl || !c.getEl())) { setAiMessage(t('ai.err.no-element'), true); return; }
+    const agentId = pop.querySelector('.ai-agent').value;
+    const agent = (aiState.agents || []).find((a) => a.id === agentId);
+    const agentLabel = agent ? agent.label : agentId;
+    const ctxs = comps.map((c) => window.ClayAiEdit.buildContext(ed, c));
+    if (ctxs.some((c) => !c)) { setAiMessage(t('ai.err.no-element'), true); return; }
+    const prompt = window.ClayAiEdit.buildPrompt(ctxs, instruction, window.ClayI18n.getLocale());
+    const requestId = 'ai-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    const job = { requestId, comps, key, agentLabel, instruction, ed, docId: activeDocId };
+    aiState.jobs.set(requestId, job);
+    aiState.errors.delete(key);
+    renderAiPopover();
+    renderAiBusyLayer();
+    let res;
+    try { res = await window.clay.aiRun(agentId, prompt, requestId); }
+    catch (err) { res = { ok: false, error: 'generic', detail: String(err && err.message || err) }; }
+    if (aiState.jobs.get(requestId) !== job) return;   // 已取消
+    aiState.jobs.delete(requestId);
+    renderAiBusyLayer();
+    const showing = () => aiState.pop && !aiState.pop.hidden && aiKey(aiState.comps) === key;
+    const finish = (text) => {
+      // 弹层正开着这组元素:提示写进弹层;否则用 toast,并记下来,回到这组元素时还能看到。
+      if (text) aiState.errors.set(key, text);
+      if (showing()) renderAiPopover();
+      else if (text) toast(text.split('\n')[0]);
+    };
+    const alive = (c) => c.getEl && c.getEl() && c.parent();
+    // 等待期间切了页面、换了编辑器或元素都没了(包括被另一个 AI 修改整段替换):不再落到别处
+    if (ed !== editor || job.docId !== activeDocId || !comps.some(alive)) {
+      if (res && res.error === 'cancelled') return;
+      toast(t('ai.err.gone', { element: compName(comps[0]) }));
+      return;
+    }
+    if (!res || !res.ok) {
+      const code = res && res.error;
+      if (code === 'cancelled') return finish('');
+      const errKey = 'ai.err.' + code;
+      const known = ['not-installed', 'timeout', 'bad-output', 'agent-failed', 'prompt-too-large'].indexOf(code) > -1;
+      let text = known ? t(errKey, { agent: agentLabel }) : t('ai.err.generic', { error: (res && (res.detail || res.error)) || '' });
+      if (res && res.detail && known) text += '\n' + res.detail;
+      return finish(text);
+    }
+    const patch = window.ClayAiEdit.normalizePatch(res.patch, comps.length);
+    if (!patch) return finish(t('ai.err.bad-output', { agent: agentLabel }));
+    // 只改还在页面上的元素;已不在的那几项丢弃(比如被另一个任务整段替换掉)
+    patch.edits = patch.edits.filter((e) => alive(comps[e.index]));
+    if (!patch.edits.length) { toast(t('ai.err.gone', { element: compName(comps[0]) })); return; }
+    const um = ed.UndoManager;
+    const before = um.getStack().length;
+    const selectedKey = aiKey(aiTargets(ed));
+    let targets = comps;
+    try {
+      targets = window.ClayAiEdit.applyPatch(ed, comps, patch, (html) => window.ClayImporter.sanitizeCanvasMarkup(html));
+    } catch (err) {
+      return finish(t('ai.err.generic', { error: String(err && err.message || err) }));
+    }
+    const stack = um.getStack();
+    const first = targets.find(Boolean) || comps[0];
+    const label = patch.summary
+      ? t('ai.historyLabel', { summary: patch.summary })
+      : t('ai.historyFallback', { element: compName(first) });
+    for (let i = before; i < stack.length; i++) aiHistoryLabels.set(stack.at(i), label);
+    // 只在用户还停在这组元素上时跟着选中替换后的新元素,不抢用户正在看的别的元素。
+    const next = targets.filter((c) => c && c.parent());
+    if (selectedKey === key && aiKey(next) !== key && next.length) ed.select(next);
+    if (activeDocId) healCanvas(ed, activeDocId);
+    scheduleComputed();
+    scheduleEditReconcile();
+    if (aiState.pop && aiState.pop.__clayShownFor === key) aiState.pop.__clayShownFor = null;   // 下次打开是新的描述
+    if (showing()) closeAiPopover();
+    toast(t('ai.done', { summary: patch.summary || compName(first) }));
+  }
+
+  window.addEventListener('resize', positionAiPopover);
 
   // 给占位文案起个贴切的词
   function baseTextName(tag) {
@@ -1199,6 +1570,8 @@
         if (targetEl.ownerSVGElement) return (dbg.down = 'svg');
         const editing = targetEl.closest && targetEl.closest('[contenteditable="true"]');
         if (editing) return (dbg.down = 'rte');
+        // ⌘ 点击加选/减选、⇧ 点击连选:交给 GrapesJS 自己处理,不在这里换选中、也不启动拖拽。
+        if (e.shiftKey || e.metaKey || e.ctrlKey) return (dbg.down = 'multi');
 
         const elMap = mapEls();
         const clicked = compFromElement(targetEl, elMap);
@@ -2940,6 +3313,8 @@
    * (实测形态,不是 Backbone 模型)。一次样式修改会顺带产生选择器模型的
    * 增删噪音,所以先认"规则 change",再看组件级的增删。 */
   function describeGroup(actions) {
+    const aiLabel = aiHistoryLabel(actions);
+    if (aiLabel) return aiLabel;
     // 1) 样式 / 属性修改
     for (let i = 0; i < actions.length; i++) {
       const a = actions[i];
