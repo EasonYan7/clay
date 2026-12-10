@@ -1622,34 +1622,9 @@
       actions.appendChild(b);
       return b;
     };
-    if (info && info.updates && window.clay.checkForUpdates) {
-      const status = document.createElement('span');
-      status.className = 'set-about-status';
-      const check = button('settings.about.checkUpdates', async () => {
-        check.disabled = true;
-        status.textContent = t('update.checking');
-        let st = null;
-        try { st = await window.clay.checkForUpdates(); } catch (e) { st = { phase: 'error' }; }
-        check.disabled = false;
-        status.textContent = aboutUpdateText(st);
-      });
-      button('settings.about.releases', () => window.clay.openInfoPage('releases'));
-      actions.__status = status;
-      if (window.clay.getUpdateState) window.clay.getUpdateState().then((st) => { if (st && st.phase !== 'idle') status.textContent = aboutUpdateText(st); }).catch(() => {});
-    }
     if (info && info.store) button('settings.about.privacy', () => window.clay.openInfoPage('privacy'));
     if (info) button('settings.about.notices', () => window.clay.openInfoPage('notices'));
-    if (actions.__status) actions.appendChild(actions.__status);   // 状态文字放在最后,空着时不占位
     mount.appendChild(actions);
-  }
-
-  function aboutUpdateText(st) {
-    if (!st) return '';
-    if (st.phase === 'current') return t('settings.about.upToDate');
-    if (st.phase === 'available' || st.phase === 'ready') return t('settings.about.newVersion', { version: st.latestVersion || '' });
-    if (st.phase === 'error') return t('settings.about.updateError');
-    if (st.phase === 'downloading') return t('update.downloading', { progress: st.progress || 0 });
-    return '';
   }
 
   /* 版本号:每个 agent 单独、同时去问,谁先回来先显示。 */

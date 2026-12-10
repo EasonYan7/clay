@@ -754,7 +754,6 @@ body.light .empty-card h1 em::after {
 .set-about-ver { color: var(--text-2); font-size: 13px; }
 .set-about-meta { margin-top: 4px; font-family: var(--mono); }
 .set-about-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
-.set-about-status { color: var(--text-2); font-size: 12px; }
 .set-grid { display: grid; grid-template-columns: 110px 1fr; gap: 10px 12px; align-items: center; margin-bottom: 16px; }
 .set-grid label { color: var(--text-2); font-size: 12.5px; }
 .set-grid select, .set-grid input {

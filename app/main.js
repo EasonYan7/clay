@@ -811,14 +811,12 @@ ipcMain.handle('clay:app-info', (event) => {
     arch: process.arch,
     electron: process.versions.electron,
     chrome: process.versions.chrome,
-    updates: !!updater,
   };
 });
 ipcMain.handle('clay:open-info-page', async (event, which) => {
   if (!isTrustedMainFrameEvent(event)) return false;
   if (which === 'notices') { openThirdPartyNotices(); return true; }
   if (which === 'privacy' && isStoreBuild) { openPrivacyPolicy(); return true; }
-  if (which === 'releases' && !isStoreBuild) { await shell.openExternal(RELEASE_PAGE); return true; }
   return false;
 });
 
