@@ -1621,8 +1621,11 @@
     if (!(window.clay && window.clay.aiAgents) || settingsState.busy) return;
     settingsState.busy = true;
     renderSettings();
+    // 路径查找通常只要几十毫秒:按钮至少保持“检测中…”一小会,再给一条结果提示,否则看起来像没反应
+    const minShown = new Promise((r) => setTimeout(r, 600));
     try {
       const res = await window.clay.aiAgents(true);
+      await minShown;
       applyAiDetect(res);
       aiState.loading = Promise.resolve(aiState.agents);
       settingsState.tests.clear();
@@ -1632,6 +1635,8 @@
     renderSettings();
     fillAiVersions();
     testAllAiAgents();
+    const found = aiAgentsAvailable().length;
+    toast(found ? t('settings.ai.redetected', { n: found }) : t('settings.ai.redetectedNone'));
     if (editor) {
       const sel = editor.getSelected();
       if (sel) editor.trigger('component:selected', sel);   // 新装好的 agent:给当前元素补上 AI 按钮
