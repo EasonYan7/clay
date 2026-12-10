@@ -30,7 +30,7 @@ let input = '';
 process.stdin.on('data', (c) => { input += c; });
 process.stdin.on('end', () => {
   fs.writeFileSync(${JSON.stringify(promptLog)}, input);
-  setTimeout(() => process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: '', structured_output: ${JSON.stringify(PATCH)} })), 200);
+  setTimeout(() => process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: '', structured_output: ${JSON.stringify(PATCH)} })), input.includes('SLOW') ? 1800 : 200);
 });
 `);
 fs.chmodSync(path.join(binDir, 'claude'), 0o755);
@@ -118,6 +118,45 @@ app.whenReady().then(async () => {
     await js(`document.querySelector('#btn-undo').click()`);
     await wait(400);
     assert.deepStrictEqual(await style(), { size: '20px', color: 'rgb(255, 0, 0)', bg: 'rgba(0, 0, 0, 0)' }, 'one undo should revert the AI edit');
+
+    // 并行:A(标题,慢)还在改时选中 B(段落)再提一个;两个都落地、各自一步撤销。
+    const pStyle = () => js(`getComputedStyle(window.__clayEditor.Canvas.getDocument().querySelector('p')).fontSize`);
+    const pBefore = await pStyle();
+    const submitOn = async (sel, text) => {
+      await js(`(() => { const ed = window.__clayEditor; ed.select(ed.getWrapper().find(${JSON.stringify(sel)})[0]); ed.runCommand('clay:ai-edit'); return true; })()`);
+      await wait(250);
+      return js(`(() => {
+        const pop = document.querySelector('#ai-pop');
+        const state = { visible: !pop.hidden, busy: pop.classList.contains('busy'), value: pop.querySelector('.ai-input').value };
+        pop.querySelector('.ai-input').value = ${JSON.stringify(text)};
+        pop.querySelector('.ai-go').click();
+        return state;
+      })()`);
+    };
+    assert.deepStrictEqual(await submitOn('h1', 'SLOW 标题改大'), { visible: true, busy: false, value: '' });
+    await wait(150);
+    const bState = await submitOn('p', '段落改大');
+    assert.deepStrictEqual(bState, { visible: true, busy: false, value: '' }, 'B starts idle while A is running');
+    await wait(80);
+    assert.strictEqual(await js(`document.querySelectorAll('#ai-busy-layer .ai-busy-box').length`), 2, 'both elements marked as running');
+    await js(`(() => { const ed = window.__clayEditor; ed.select(ed.getWrapper().find('h1')[0]); ed.runCommand('clay:ai-edit'); return true; })()`);
+    await wait(150);
+    assert.deepStrictEqual(await js(`(() => { const p = document.querySelector('#ai-pop'); return { busy: p.classList.contains('busy'), value: p.querySelector('.ai-input').value }; })()`),
+      { busy: true, value: 'SLOW 标题改大' }, 'reopening A shows its running state');
+    for (let i = 0; i < 60 && (await pStyle()) !== '48px'; i++) await wait(100);
+    assert.strictEqual(await pStyle(), '48px', 'B applied while A still running');
+    assert.strictEqual((await style()).size, '20px', 'A not applied yet');
+    for (let i = 0; i < 60 && (await style()).size !== '48px'; i++) await wait(100);
+    assert.strictEqual((await style()).size, '48px', 'A applied');
+    await wait(200);
+    assert.strictEqual(await js(`document.querySelector('#ai-busy-layer').hidden`), true, 'busy marks cleared');
+    await js(`document.querySelector('#btn-undo').click()`);
+    await wait(400);
+    assert.strictEqual((await style()).size, '20px', 'undo reverts A only');
+    assert.strictEqual(await pStyle(), '48px');
+    await js(`document.querySelector('#btn-undo').click()`);
+    await wait(400);
+    assert.strictEqual(await pStyle(), pBefore, 'second undo reverts B');
 
     process.stdout.write('ai-edit.e2e: ok\n');
     ok = true;

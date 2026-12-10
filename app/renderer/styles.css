@@ -677,6 +677,20 @@ body.light .empty-card h1 em::after {
 #ai-pop .ai-go:disabled { opacity: .45; cursor: default; }
 #ai-pop .ai-cancel { background: var(--surface-3); color: var(--text); border-color: var(--border-2); }
 #ai-pop [hidden] { display: none; }
+#ai-busy-layer { position: fixed; z-index: 40; overflow: hidden; pointer-events: none; }
+#ai-busy-layer[hidden] { display: none; }
+.ai-busy-box {
+  position: absolute; box-sizing: border-box; border: 2px dashed var(--accent);
+  border-radius: 4px; animation: ai-busy-pulse 1.4s ease-in-out infinite;
+}
+.ai-busy-tag {
+  position: absolute; left: -2px; top: -2px; transform: translateY(-100%);
+  display: flex; align-items: center; gap: 4px; padding: 2px 7px; border: 0;
+  border-radius: 4px 4px 4px 0; background: var(--accent); color: #fff;
+  font-family: inherit; font-size: 11px; font-weight: 600; line-height: 16px; white-space: nowrap; cursor: pointer; pointer-events: auto;
+}
+@keyframes ai-busy-pulse { 50% { background: color-mix(in srgb, var(--accent) 10%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .ai-busy-box { animation: none; } }
 
 /* ── 滚动条 ─────────────────────────────── */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
