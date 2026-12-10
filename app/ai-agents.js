@@ -258,6 +258,38 @@ function isExecutable(file) {
   }
 }
 
+const DEFAULT_SETTINGS = { preferred: '', timeoutSec: 180, paths: {} };
+const MIN_TIMEOUT_SEC = 30;
+const MAX_TIMEOUT_SEC = 600;
+const AUTH_ERROR_RE = /log ?in|sign(ed)? ?in|not logged|auth|unauthori[sz]ed|credential|api[ _-]?key|\b401\b|\b403\b|oauth|token (expired|invalid)/i;
+
+function isAdapterBinary(adapter, file) {
+  if (typeof file !== 'string' || !path.isAbsolute(file)) return false;
+  const base = path.basename(file).replace(/\.(exe|cmd|bat)$/i, '');
+  return adapter.bins.indexOf(base) > -1;
+}
+
+/* 设置只接受白名单字段;自定义路径必须是绝对路径、可执行、且文件名就是这个 agent 的命令名,
+ * 避免设置项被用来启动任意程序。 */
+function sanitizeSettings(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const out = { preferred: '', timeoutSec: DEFAULT_SETTINGS.timeoutSec, paths: {} };
+  if (typeof src.preferred === 'string' && ADAPTERS.some((a) => a.id === src.preferred)) out.preferred = src.preferred;
+  const t = Number(src.timeoutSec);
+  if (Number.isFinite(t)) out.timeoutSec = Math.round(Math.min(MAX_TIMEOUT_SEC, Math.max(MIN_TIMEOUT_SEC, t)));
+  if (src.paths && typeof src.paths === 'object') {
+    ADAPTERS.forEach((a) => {
+      const p = src.paths[a.id];
+      if (typeof p === 'string' && p.trim() && isAdapterBinary(a, p.trim())) out.paths[a.id] = p.trim();
+    });
+  }
+  return out;
+}
+
+function firstLine(text) {
+  return String(text || '').trim().split(/\r?\n/)[0].slice(0, 80);
+}
+
 function createAiAgents(options) {
   const opts = options || {};
   const env = opts.env || process.env;
@@ -265,6 +297,49 @@ function createAiAgents(options) {
   const tmpRoot = opts.tmpDir || os.tmpdir();
   const running = new Map();   // requestId -> child
   let searchPathPromise = null;
+  let settings = loadSettings();
+
+  function loadSettings() {
+    if (!opts.settingsFile) return sanitizeSettings(null);
+    try { return sanitizeSettings(JSON.parse(fs.readFileSync(opts.settingsFile, 'utf8'))); }
+    catch (e) { return sanitizeSettings(null); }
+  }
+
+  function getSettings() {
+    return JSON.parse(JSON.stringify(settings));
+  }
+
+  /* partial 合并进现有设置;paths 里给空字符串表示清除这一项的自定义路径。
+   * 返回 { ok, settings, rejected: [agentId] }(路径不合法的项不会保存)。 */
+  function setSettings(partial) {
+    const src = partial && typeof partial === 'object' ? partial : {};
+    const merged = { preferred: settings.preferred, timeoutSec: settings.timeoutSec, paths: Object.assign({}, settings.paths) };
+    if ('preferred' in src) merged.preferred = src.preferred;
+    if ('timeoutSec' in src) merged.timeoutSec = src.timeoutSec;
+    const rejected = [];
+    if (src.paths && typeof src.paths === 'object') {
+      Object.keys(src.paths).forEach((id) => {
+        const adapter = ADAPTERS.find((a) => a.id === id);
+        if (!adapter) return;
+        const p = typeof src.paths[id] === 'string' ? src.paths[id].trim() : '';
+        if (!p) { delete merged.paths[id]; return; }
+        if (isAdapterBinary(adapter, p) && isExecutable(p)) merged.paths[id] = p;
+        else rejected.push(id);
+      });
+    }
+    settings = sanitizeSettings(merged);
+    if (opts.settingsFile) {
+      try {
+        fs.mkdirSync(path.dirname(opts.settingsFile), { recursive: true });
+        const tmp = opts.settingsFile + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(settings, null, 2));
+        fs.renameSync(tmp, opts.settingsFile);
+      } catch (e) {
+        return { ok: false, settings: getSettings(), rejected, error: String(e && e.message || e) };
+      }
+    }
+    return { ok: true, settings: getSettings(), rejected };
+  }
 
   function searchPath() {
     if (!searchPathPromise) {
@@ -281,6 +356,8 @@ function createAiAgents(options) {
   }
 
   async function resolveAdapter(adapter) {
+    const custom = settings.paths[adapter.id];
+    if (custom && isAdapterBinary(adapter, custom) && isExecutable(custom)) return custom;
     const dirs = await searchPath();
     for (const bin of adapter.bins) {
       for (const dir of dirs) {
@@ -291,17 +368,46 @@ function createAiAgents(options) {
     return null;
   }
 
-  async function detect() {
-    if (!supported) return { supported: false, agents: [] };
-    const agents = [];
-    for (const adapter of ADAPTERS) {
-      const file = await resolveAdapter(adapter);
-      agents.push({ id: adapter.id, label: adapter.label, available: !!file });
-    }
-    return { supported: true, agents };
+  function versionOf(file) {
+    return new Promise((resolve) => {
+      execFile(file, ['--version'], { timeout: 6000, env: Object.assign({}, env, { NO_COLOR: '1' }), maxBuffer: 256 * 1024 },
+        (err, stdout, stderr) => resolve(firstLine(stdout) || (err ? '' : firstLine(stderr))));
+    });
   }
 
-  async function run(agentId, prompt, requestId) {
+  /* refresh:重新问一次登录 shell(用户刚装好某个 agent 时用)。 */
+  async function detect(detectOpts) {
+    if (!supported) return { supported: false, agents: [], settings: getSettings() };
+    if (detectOpts && detectOpts.refresh) searchPathPromise = null;
+    const agents = await Promise.all(ADAPTERS.map(async (adapter) => {
+      const file = await resolveAdapter(adapter);
+      return {
+        id: adapter.id,
+        label: adapter.label,
+        available: !!file,
+        path: file || '',
+        custom: !!(file && settings.paths[adapter.id] === file),
+        version: file ? await versionOf(file) : '',
+      };
+    }));
+    return { supported: true, agents, settings: getSettings() };
+  }
+
+  /* 测试连接:真正跑一次极小的请求,区分“已就绪 / 未登录 / 超时 / 其他错误”。 */
+  async function test(agentId) {
+    const res = await run(agentId,
+      'Connectivity check from Clay. Do not use any tools. Reply with exactly this JSON and nothing else: {"summary":"ok","edits":[]}',
+      'test-' + agentId + '-' + Date.now().toString(36), { timeoutMs: 90000 });
+    if (res.ok) return { status: 'ready' };
+    if (res.error === 'not-installed') return { status: 'missing' };
+    if (res.error === 'timeout') return { status: 'timeout' };
+    if (res.error === 'cancelled') return { status: 'cancelled' };
+    const detail = String(res.detail || '');
+    if (AUTH_ERROR_RE.test(detail)) return { status: 'auth', detail };
+    return { status: 'error', error: res.error, detail };
+  }
+
+  async function run(agentId, prompt, requestId, runOpts) {
     if (!supported) return { ok: false, error: 'unsupported' };
     const adapter = ADAPTERS.find((a) => a.id === agentId);
     if (!adapter) return { ok: false, error: 'unknown-agent' };
@@ -343,7 +449,7 @@ function createAiAgents(options) {
         const timer = setTimeout(() => {
           killTree(child);
           finish({ code: null, stdout, stderr, timedOut: true });
-        }, opts.timeoutMs || RUN_TIMEOUT_MS);
+        }, (runOpts && runOpts.timeoutMs) || opts.timeoutMs || settings.timeoutSec * 1000 || RUN_TIMEOUT_MS);
         const collect = (chunk, which) => {
           size += chunk.length;
           if (size > MAX_OUTPUT_BYTES) { killTree(child); return; }
@@ -386,7 +492,7 @@ function createAiAgents(options) {
     running.forEach((child) => { child.__clayCancelled = true; killTree(child); });
   }
 
-  return { detect, run, cancel, cancelAll, supported };
+  return { detect, run, test, cancel, cancelAll, getSettings, setSettings, supported };
 }
 
 function killTree(child) {
@@ -403,6 +509,7 @@ function lastLines(text) {
 
 module.exports = {
   createAiAgents,
+  sanitizeSettings,
   ADAPTERS,
   PATCH_SCHEMA,
   extractJsonObject,

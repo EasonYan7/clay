@@ -26,9 +26,14 @@ const PATCH = {
 
 fs.writeFileSync(path.join(binDir, 'claude'), `#!/usr/bin/env node
 const fs = require('fs');
+if (process.argv[2] === '--version') { process.stdout.write('9.9.9 (Claude Code)\\n'); process.exit(0); }
 let input = '';
 process.stdin.on('data', (c) => { input += c; });
 process.stdin.on('end', () => {
+  if (fs.existsSync(${JSON.stringify(path.join(testDir, 'logged-out'))})) {
+    process.stdout.write(JSON.stringify({ type: 'result', is_error: true, result: 'Not logged in · Please run /login' }));
+    process.exit(1);
+  }
   fs.writeFileSync(${JSON.stringify(promptLog)}, input);
   // MULTI:给提示词里列出的每个元素各返回一项,字号 = 30 + 编号
   const count = Math.max(1, (input.match(/^## Selected element \\d+ \\(outerHTML\\)/gm) || []).length);
@@ -178,6 +183,32 @@ app.whenReady().then(async () => {
         return state;
       })()`);
     };
+    // 多选可视化:每个选中元素一个编号框,顺序 = getSelectedAll 顺序 = 发给 AI 的编号;弹层列出编号和元素名
+    await js(`(() => { const ed = window.__clayEditor; const w = ed.getWrapper(); ed.select([w.find('p')[0], w.find('h1')[0]]); return true; })()`);
+    await wait(200);
+    const numbered = await js(`(() => {
+      const d = window.__clayEditor.Canvas.getDocument();
+      const frame = document.querySelector('.gjs-frame').getBoundingClientRect();
+      return [...document.querySelectorAll('#sel-num-layer .sel-num-box')].map((b) => {
+        const r = b.getBoundingClientRect();
+        const hit = ['h1', 'p'].find((s) => Math.abs(d.querySelector(s).getBoundingClientRect().top + frame.top - r.top) < 2);
+        return b.querySelector('.sel-num-tag').textContent + ':' + hit;
+      });
+    })()`);
+    const order = await js(`window.__clayEditor.getSelectedAll().map((c, i) => (i + 1) + ':' + c.get('tagName'))`);
+    assert.deepStrictEqual(numbered, order, 'numbered boxes follow the same order as the AI prompt');
+    assert.strictEqual(numbered.length, 2);
+    await js(`window.__clayEditor.runCommand('clay:ai-edit')`);
+    await wait(200);
+    const chips = await js(`[...document.querySelectorAll('#ai-pop .ai-chip')].map((c) => c.textContent)`);
+    assert.strictEqual(chips.length, 2);
+    assert.match(chips[0], /^1/);
+    assert.match(chips[1], /^2/);
+    await js(`document.querySelector('#ai-pop .ai-x').click()`);
+    await js(`(() => { const ed = window.__clayEditor; ed.select(ed.getWrapper().find('h1')[0]); return true; })()`);
+    await wait(200);
+    assert.strictEqual(await js(`document.querySelector('#sel-num-layer').hidden`), true, 'single selection has no number badges');
+
     const g1 = await submitGroup(['h1', 'p'], 'MULTI SLOW 一起放大');
     assert.strictEqual(g1.visible, true);
     assert.match(g1.title, /2/, 'title shows element count: ' + g1.title);
@@ -197,6 +228,35 @@ app.whenReady().then(async () => {
     await js(`document.querySelector('#btn-undo').click()`);
     await wait(400);
     assert.deepStrictEqual(await sizes(), base, 'second undo reverts the other group');
+
+
+    // 设置页:状态、版本、测试连接(就绪 / 未登录)、首选 agent 持久化、非法路径拒收
+    await js(`window.__clay.openSettings()`);
+    await wait(400);
+    const row = () => js(`(() => {
+      const r = document.querySelector('#settings-ai .set-agent[data-agent="claude"]');
+      return r && { status: r.querySelector('.set-status').className.replace('set-status ', ''), ver: r.querySelector('.set-ver').textContent,
+        detail: r.querySelector('.set-agent-detail').hidden ? '' : r.querySelector('.set-agent-detail').textContent };
+    })()`);
+    assert.deepStrictEqual(await row(), { status: 'installed', ver: '9.9.9 (Claude Code)', detail: '' });
+    assert.strictEqual(await js(`document.querySelector('#settings-ai .set-agent[data-agent="codex"] .set-status').className`), 'set-status missing');
+    await js(`document.querySelector('#settings-ai .set-agent[data-agent="claude"] .set-test').click()`);
+    let r1 = null;
+    for (let i = 0; i < 50; i++) { r1 = await row(); if (r1.status !== 'testing') break; await wait(100); }
+    assert.strictEqual(r1.status, 'ready', 'test connection succeeds: ' + JSON.stringify(r1));
+    fs.writeFileSync(path.join(testDir, 'logged-out'), '');
+    await js(`document.querySelector('#settings-ai .set-agent[data-agent="claude"] .set-test').click()`);
+    for (let i = 0; i < 50; i++) { r1 = await row(); if (r1.status !== 'testing') break; await wait(100); }
+    assert.strictEqual(r1.status, 'auth', 'logged-out agent detected: ' + JSON.stringify(r1));
+    assert.match(r1.detail, /Terminal|终端/);
+    fs.rmSync(path.join(testDir, 'logged-out'));
+    await js(`(() => { const s = document.querySelector('#set-ai-preferred'); s.value = 'claude'; s.dispatchEvent(new Event('change')); return true; })()`);
+    await wait(300);
+    const saved = JSON.parse(fs.readFileSync(path.join(process.env.CLAY_USERDATA, 'ai-settings.json'), 'utf8'));
+    assert.strictEqual(saved.preferred, 'claude');
+    const bad = await js(`window.clay.aiSettings({ paths: { claude: '/bin/sh' } })`);
+    assert.deepStrictEqual(bad.rejected, ['claude'], 'non-claude executable rejected');
+    assert.strictEqual(bad.settings.paths.claude, undefined);
 
     process.stdout.write('ai-edit.e2e: ok\n');
     ok = true;
