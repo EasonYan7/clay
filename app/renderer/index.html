@@ -33,6 +33,9 @@
 
       <div class="tb-group">
         <button id="btn-preview" class="icon-btn" title="预览" data-i18n-title="toolbar.preview"></button>
+        <button id="btn-run" class="btn btn-soft btn-run" type="button" title="运行页面" data-i18n-title="toolbar.run">
+          <span class="btn-ic"></span><span class="btn-run-label" data-i18n="run.enter">运行</span>
+        </button>
       </div>
 
       <div class="tb-spacer">
@@ -110,6 +113,14 @@
       </aside>
 
       <div id="canvas-wrap">
+        <div id="run-bar" hidden>
+          <button id="btn-run-back" class="icon-btn" type="button" title="后退" data-i18n-title="run.back" data-i18n-aria-label="run.back" disabled></button>
+          <button id="btn-run-forward" class="icon-btn" type="button" title="前进" data-i18n-title="run.forward" data-i18n-aria-label="run.forward" disabled></button>
+          <button id="btn-run-reload" class="icon-btn" type="button" title="应用最新修改并重新运行" data-i18n-title="run.reload" data-i18n-aria-label="run.reload"></button>
+          <button id="btn-run-home" class="icon-btn" type="button" title="回到入口页" data-i18n-title="run.home" data-i18n-aria-label="run.home"></button>
+          <div id="run-address" role="status"><span id="run-path"></span><span id="run-note" data-i18n="run.isolated">沙盒运行 · 不影响源文件</span></div>
+          <button id="btn-run-exit" class="btn btn-soft" type="button"><span class="btn-ic"></span><span data-i18n="run.exit">返回编辑</span></button>
+        </div>
         <div id="canvas"></div>
         <div id="empty-state">
           <div class="empty-card">
@@ -194,6 +205,7 @@
   <script src="importer.js?v=49"></script>
   <script src="exporter.js?v=49"></script>
   <script src="svg-editor.js"></script>
+  <script src="ai-edit.js"></script>
   <script src="app.js?v=52"></script>
 </body>
 </html>

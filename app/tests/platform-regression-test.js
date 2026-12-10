@@ -34,6 +34,7 @@ function inspectMain(platform, preferences, workArea = { width: 1920, height: 10
     BrowserWindow,
     Menu: { buildFromTemplate: (value) => value, setApplicationMenu: (value) => { menu = value; } },
     ipcMain: { handle() {}, on() {} },
+    protocol: { registerSchemesAsPrivileged() {} },
     screen: { getPrimaryDisplay: () => ({ workAreaSize: workArea }) },
   };
   const context = {
@@ -43,6 +44,8 @@ function inspectMain(platform, preferences, workArea = { width: 1920, height: 10
         ? { createUpdater: () => { throw new Error('Store builds must not create a DMG updater'); } }
         : require('../updater');
       if (name === './sandbox-folders') return require('../sandbox-folders');
+      if (name === './run-view') return require('../run-view');
+      if (name === './ai-agents') return require('../ai-agents');
       if (name === 'fs' && preferences !== undefined) return {
         ...fs,
         readFileSync: (filePath, ...args) => path.basename(filePath) === 'window-state.json'
@@ -85,14 +88,16 @@ async function checkStoreSaveAsWithoutExistingCapability() {
   const electron = {
     app: { getPath: () => directory, on() {}, once() {}, whenReady: () => ({ then() {} }) },
     ipcMain: { handle: (name, callback) => handlers.set(name, callback), on() {} },
+    protocol: { registerSchemesAsPrivileged() {} },
     dialog: {
       showSaveDialog: async () => ({ filePath: original, canceled: false }),
       showMessageBox: async (_win, options) => { warning = options; return { response: overwriteResponse }; },
     },
   };
   const context = {
-    require: (name) => name === 'electron' ? electron : name === './sandbox-folders'
-      ? require('../sandbox-folders') : name === './updater' ? require('../updater') : require(name),
+    require: (name) => name === 'electron' ? electron : name === './ai-agents' ? require('../ai-agents') : name === './sandbox-folders'
+      ? require('../sandbox-folders') : name === './updater' ? require('../updater')
+        : name === './run-view' ? require('../run-view') : require(name),
     process: { platform: 'darwin', mas: true, env: {}, pid: process.pid },
     __dirname: appDir,
     module: { exports: {} },
