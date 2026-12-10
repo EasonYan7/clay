@@ -79,6 +79,7 @@ process.stdin.on('end', () => {
 });`);
   writeScript(bin, 'gemini', `
 const args = process.argv.slice(2);
+if (process.env.GEMINI_CLI_TRUST_WORKSPACE !== 'true') process.exit(6);
 if (!args[args.indexOf('-p') + 1].includes('USER-REQUEST')) process.exit(4);
 process.stdout.write(JSON.stringify({ response: '\`\`\`json\\n' + ${patchJson} + '\\n\`\`\`', stats: {} }));`);
   writeScript(bin, 'grok', `process.stdout.write(JSON.stringify({ result: ${patchJson} }));`);

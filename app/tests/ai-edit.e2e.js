@@ -242,7 +242,9 @@ app.whenReady().then(async () => {
     let r1 = null;
     for (let i = 0; i < 50; i++) { r1 = await row(); if (r1.status !== 'testing' && r1.ver !== '…') break; await wait(100); }
     assert.deepStrictEqual(r1, { status: 'ready', ver: '9.9.9 (Claude Code)', detail: '' }, 'auto test on open: ' + JSON.stringify(r1));
-    assert.strictEqual(await js(`document.querySelector('#settings-ai .set-agent[data-agent="codex"] .set-status').className`), 'set-status missing');
+    // 开发机上 /opt/homebrew/bin 等常见目录里可能真装着 codex:只检查它和检测结果一致
+    const codexFound = (await js('window.clay.aiAgents()')).agents.find((a) => a.id === 'codex').available;
+    if (!codexFound) assert.strictEqual(await js(`document.querySelector('#settings-ai .set-agent[data-agent="codex"] .set-status').className`), 'set-status missing');
     fs.writeFileSync(path.join(testDir, 'logged-out'), '');
     await js(`document.querySelector('#settings-ai .set-agent[data-agent="claude"] .set-test').click()`);
     for (let i = 0; i < 50; i++) { r1 = await row(); if (r1.status !== 'testing') break; await wait(100); }
