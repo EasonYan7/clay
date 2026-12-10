@@ -47,6 +47,17 @@ contextBridge.exposeInMainWorld('clay', {
     ipcRenderer.on('clay:source-changed', handler);
     return () => ipcRenderer.removeListener('clay:source-changed', handler);
   },
+  // 运行模式:真实运行当前页面的沙盒视图(脚本、子页面、动效)。
+  runStart: (html, sourcePath, bounds) => ipcRenderer.invoke('clay:run-start', html, sourcePath, bounds),
+  runReload: (html) => ipcRenderer.invoke('clay:run-reload', html),
+  runBounds: (bounds) => ipcRenderer.send('clay:run-bounds', bounds),
+  runNavigate: (action) => ipcRenderer.send('clay:run-navigate', action),
+  runStop: () => ipcRenderer.send('clay:run-stop'),
+  onRunState: (cb) => {
+    const handler = (_e, state) => cb(state);
+    ipcRenderer.on('clay:run-state', handler);
+    return () => ipcRenderer.removeListener('clay:run-state', handler);
+  },
   aiAgents: () => ipcRenderer.invoke('clay:ai-agents'),
   aiRun: (agentId, prompt, requestId) => ipcRenderer.invoke('clay:ai-run', agentId, prompt, requestId),
   aiCancel: (requestId) => ipcRenderer.invoke('clay:ai-cancel', requestId),
@@ -76,5 +87,8 @@ contextBridge.exposeInMainWorld('clay', {
       testTriggerStaleWatchError: () => ipcRenderer.send('clay:test-trigger-stale-watch-error'),
       testSourceWatchPath: () => ipcRenderer.invoke('clay:test-source-watch-path'),
     }
+    : {}),
+  ...(process.env.CLAY_TEST_RUN
+    ? { testRunEval: (code) => ipcRenderer.invoke('clay:test-run-eval', code) }
     : {}),
 });

@@ -42,6 +42,12 @@
   let canvasTailwind = null;   // 当前画布是否带 Tailwind 运行时
   let docTailwind = false;     // 当前文档是否 Tailwind 页面
   let previewing = false;
+  // 运行模式状态(见下方“运行模式”一节);提前声明，避免启动期调用落在暂时性死区。
+  const RUN_DEVICE_WIDTH = { tablet: 768, mobile: 375 };
+  let currentDevice = 'desktop';
+  let running = false;
+  let runVersion = 0;
+  let runResizeObserver = null;
   let editorLoading = false;
   let pdfExportPending = false;
   /* 导入/切换标签页时程序会批量改画布,撤销栈会收到一堆"变更"。
@@ -1932,7 +1938,7 @@
     status.dataset.dirty = String(!!(active && active.dirty));
     document.title = active ? (active.dirty ? '● ' : '') + active.name + ' — Clay' : 'Clay';
     const available = !!(active && editor);
-    $$('#device-seg button, #btn-undo, #btn-redo, #btn-preview, #btn-save').forEach((button) => { button.disabled = !available; });
+    $$('#device-seg button, #btn-undo, #btn-redo, #btn-preview, #btn-run, #btn-save').forEach((button) => { button.disabled = !available; });
     const pdfButton = $('#btn-export-pdf');
     pdfButton.disabled = !available || pdfExportPending;
     pdfButton.setAttribute('aria-busy', String(pdfExportPending));
@@ -2066,6 +2072,7 @@
   }
 
   async function goHome() {
+    stopRun();
     const version = ++navigationVersion;
     await reconcileBeforeBoundary();
     if (version !== navigationVersion) return false;
@@ -2237,6 +2244,7 @@
 
   async function activateDoc(id) {
     if (!await waitWorkspaceReady(true)) return false;
+    if (id !== activeDocId) stopRun();
     const version = ++navigationVersion;
     // 切页是文档边界:先结束当前 RTE,再按当前页/编辑器实例同步脏状态。
     await reconcileBeforeBoundary();
@@ -2283,6 +2291,7 @@
 
   async function closeDoc(id) {
     if (!await waitWorkspaceReady(true)) return false;
+    if (id === activeDocId) stopRun();
     const version = ++navigationVersion;
     let d = docs.find((x) => x.id === id);
     if (!d) return false;
@@ -3449,12 +3458,137 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { t.hidden = true; }, 3200);
   }
-  function openModal(s) { $(s).hidden = false; }
+  function openModal(s) { stopRun(); $(s).hidden = false; }
   function closeModal(s) { $(s).hidden = true; }
+
+  /* ── 运行模式 ──────────────────────────────
+   * 编辑画布永远不执行作者脚本;要看按钮、动效、子页面跳转的真实行为，就把当前编辑态
+   * 导出(和保存时同一条管线，含未保存修改)交给主进程的沙盒运行视图。那是盖在画布
+   * 区域上的原生视图，所以这里只负责：运行条 UI、把画布区域的位置同步过去、在任何
+   * 会盖住画布的 DOM 弹层或切页之前先退出运行态。 */
+
+  function runSupported() {
+    return !!(window.clay && window.clay.runStart && window.clay.runStop);
+  }
+
+  function runViewRect() {
+    const wrap = $('#canvas-wrap').getBoundingClientRect();
+    const bar = $('#run-bar').getBoundingClientRect();
+    const y0 = Math.max(wrap.top, bar.bottom);
+    const devW = RUN_DEVICE_WIDTH[currentDevice];
+    const width = devW ? Math.min(devW, wrap.width) : wrap.width;
+    return { x: wrap.left + (wrap.width - width) / 2, y: y0, width, height: Math.max(0, wrap.bottom - y0) };
+  }
+
+  function syncRunBounds() {
+    if (running && window.clay && window.clay.runBounds) window.clay.runBounds(runViewRect());
+  }
+
+  async function exportForRun() {
+    await reconcileBeforeBoundary();
+    const d = docs.find((x) => x.id === activeDocId);
+    if (!editor || !d) return null;
+    return { doc: d, code: window.ClayExporter.build(editor, d).code };
+  }
+
+  function renderRunUI() {
+    $('#canvas-wrap').classList.toggle('running', running);
+    $('#run-bar').hidden = !running;
+    const btn = $('#btn-run');
+    btn.classList.toggle('on', running);
+    btn.setAttribute('aria-pressed', String(running));
+    $('#btn-run .btn-run-label').textContent = t(running ? 'run.exit' : 'run.enter');
+    if (!running) {
+      $('#run-path').textContent = '';
+      $('#btn-run-back').disabled = true;
+      $('#btn-run-forward').disabled = true;
+    }
+  }
+
+  async function startRun() {
+    if (running || !runSupported() || !editor || !activeDocId) return false;
+    const version = ++runVersion;
+    let exported;
+    try { exported = await exportForRun(); }
+    catch (err) { toast(t('run.failed') + ': ' + (err.message || t('common.unknownError'))); return false; }
+    if (!exported || version !== runVersion) return false;
+    running = true;
+    closeAiPopover();   // 运行视图是盖在画布上的原生视图,AI 弹层会被挡住;进行中的 AI 任务照常跑
+    renderRunUI();
+    $('#run-path').textContent = t('run.loading');
+    let result;
+    try { result = await window.clay.runStart(exported.code, exported.doc.sourcePath || '', runViewRect()); }
+    catch (err) { result = null; }
+    if (version !== runVersion) return false;
+    if (!result || !result.ok) {
+      running = false;
+      renderRunUI();
+      toast(t('run.failed'));
+      return false;
+    }
+    if (!runResizeObserver && typeof ResizeObserver === 'function') {
+      runResizeObserver = new ResizeObserver(() => syncRunBounds());
+      runResizeObserver.observe($('#canvas-wrap'));
+    }
+    syncRunBounds();
+    return true;
+  }
+
+  function stopRun() {
+    if (!running) return false;
+    runVersion++;
+    running = false;
+    if (window.clay && window.clay.runStop) window.clay.runStop();
+    renderRunUI();
+    return true;
+  }
+
+  async function reloadRun() {
+    if (!running || !window.clay.runReload) return;
+    const version = runVersion;
+    let exported;
+    try { exported = await exportForRun(); }
+    catch (err) { toast(t('run.failed') + ': ' + (err.message || t('common.unknownError'))); return; }
+    if (!exported || version !== runVersion || !running) return;
+    await window.clay.runReload(exported.code);
+  }
+
+  function onRunState(state) {
+    if (!state) return;
+    if (!state.active) {
+      if (running) { running = false; runVersion++; renderRunUI(); }
+      return;
+    }
+    if (!running) return;
+    $('#run-path').textContent = state.loading ? t('run.loading') : (state.path || '');
+    $('#run-path').title = state.title || state.path || '';
+    $('#btn-run-back').disabled = !state.canGoBack;
+    $('#btn-run-forward').disabled = !state.canGoForward;
+    if (state.error === 'crashed') toast(t('run.crashed'));
+    else if (state.error === 'load-failed') toast(t('run.loadFailed'));
+  }
+
+  function wireRun() {
+    const btn = $('#btn-run');
+    if (!runSupported()) { btn.hidden = true; return; }
+    btn.onclick = () => { if (running) stopRun(); else startRun(); };
+    $('#btn-run-exit').onclick = stopRun;
+    $('#btn-run-reload').onclick = reloadRun;
+    $('#btn-run-back').onclick = () => window.clay.runNavigate('back');
+    $('#btn-run-forward').onclick = () => window.clay.runNavigate('forward');
+    $('#btn-run-home').onclick = () => window.clay.runNavigate('home');
+    if (window.clay.onRunState) window.clay.onRunState(onRunState);
+    window.addEventListener('resize', syncRunBounds);
+    // 渲染层刚载入时(含切换语言后的重载)不应残留上一轮的运行视图。
+    window.clay.runStop();
+    renderRunUI();
+  }
 
   function setDevice(id) {
     if (!editor) return;
     editor.setDevice(id);
+    currentDevice = id;
+    syncRunBounds();
     // 选择器必须跟着 HTML 走:工具栏改成分段控件后类名从 .device-btn 变成了 .seg-item,
     // 这里没跟着改,导致画布切了但高亮不动。
     $$('#device-seg .seg-item').forEach((b) => b.classList.toggle('active', b.dataset.device === id));
@@ -3469,6 +3603,10 @@
     $('.empty-mark').innerHTML = window.brandMark(48, 24);
     $$('#device-seg .seg-item').forEach((b) => { b.innerHTML = I(b.dataset.device, 15); });
     set('#btn-undo', 'undo'); set('#btn-redo', 'redo'); set('#btn-preview', 'eye');
+    set('#btn-run .btn-ic', 'play', 13);
+    set('#btn-run-back', 'back', 14); set('#btn-run-forward', 'forward', 14);
+    set('#btn-run-reload', 'reload', 14); set('#btn-run-home', 'home', 14);
+    set('#btn-run-exit .btn-ic', 'pencil', 13);
     set('#btn-newtab', 'plus', 15);
     set('#btn-save .btn-ic', 'save', 14);
     set('#btn-export-pdf .btn-ic', 'pdf', 14);
@@ -3511,6 +3649,7 @@
 
     $('#btn-undo').onclick = () => editor && editor.UndoManager.undo();
     $('#btn-redo').onclick = () => editor && editor.UndoManager.redo();
+    wireRun();
     $('#btn-preview').onclick = () => {
       if (!editor) return;
       previewing = !previewing;
@@ -3555,6 +3694,7 @@
       if (meta && k === 's') { e.preventDefault(); if (e.shiftKey) saveAsCopy(); else saveToSource(); }
       if (meta && k === 'e') { e.preventDefault(); copyCode(); }
       if (e.key === 'Escape') $$('.modal-backdrop').forEach((m) => { m.hidden = true; });
+      if (meta && e.shiftKey && k === 'r') { e.preventDefault(); if (running) stopRun(); else startRun(); }
     });
 
     // 深浅色切换。手动切时:若当前有打开的页面,把选择记在这个页面上
@@ -3584,7 +3724,7 @@
   }
 
   // 调试句柄(自动化验证用,和 __clayEditor 一个性质):不参与任何用户路径
-  window.__clay = { runImport, getDocs: () => docs, getRecents: () => recents, getActiveDocId: () => activeDocId, getWorkspaceState: () => ({ status: workspaceStatus, writable: workspaceWritable, restored }), saveToSource, saveAsCopy, exportPdf, copyCode, closeDoc, activateDoc, goHome, jumpHistory, renderHistory, renderHome, openRecent };
+  window.__clay = { startRun, stopRun, isRunning: () => running, runImport, getDocs: () => docs, getRecents: () => recents, getActiveDocId: () => activeDocId, getWorkspaceState: () => ({ status: workspaceStatus, writable: workspaceWritable, restored }), saveToSource, saveAsCopy, exportPdf, copyCode, closeDoc, activateDoc, goHome, jumpHistory, renderHistory, renderHome, openRecent };
 
   // 样式面板和 GrapesJS 内部标签只在初始化时生成。切换语言前先落盘当前画布，
   // 再轻量重载渲染层，让所有静态与动态文案一次性使用同一语言。
