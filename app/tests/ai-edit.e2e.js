@@ -239,7 +239,10 @@ app.whenReady().then(async () => {
         detail: r.querySelector('.set-agent-detail').hidden ? '' : r.querySelector('.set-agent-detail').textContent };
     })()`);
     assert.deepStrictEqual(await row(), { status: 'installed', ver: '9.9.9 (Claude Code)', detail: '' });
-    assert.strictEqual(await js(`document.querySelector('#settings-ai .set-agent[data-agent="codex"] .set-status').className`), 'set-status missing');
+    // 开发机上 /opt/homebrew/bin 等常见目录里可能真装着 codex:状态要和检测结果一致,而不是写死“未安装”。
+    const codexFound = (await js('window.clay.aiAgents()')).agents.find((a) => a.id === 'codex').available;
+    assert.strictEqual(await js(`document.querySelector('#settings-ai .set-agent[data-agent="codex"] .set-status').className`),
+      codexFound ? 'set-status installed' : 'set-status missing');
     await js(`document.querySelector('#settings-ai .set-agent[data-agent="claude"] .set-test').click()`);
     let r1 = null;
     for (let i = 0; i < 50; i++) { r1 = await row(); if (r1.status !== 'testing') break; await wait(100); }

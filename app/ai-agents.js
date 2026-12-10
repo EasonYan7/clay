@@ -156,6 +156,7 @@ function textOfContent(content) {
  *   bins              —— 依次尝试的可执行文件名
  *   args(ctx)         —— 命令行参数;ctx = { prompt, schemaJson, schemaFile, outFile }
  *   stdin             —— true 时提示词走 stdin(避免超长参数)
+ *   env               —— 可选,额外的环境变量
  *   parse(stdout,ctx) —— 返回补丁对象,或抛错 */
 const ADAPTERS = [
   {
@@ -195,6 +196,9 @@ const ADAPTERS = [
     bins: ['gemini'],
     stdin: false,
     args: (ctx) => ['-p', ctx.prompt, '--output-format', 'json'],
+    // 新版 Gemini CLI 在“未信任目录”里拒绝无头运行。Clay 每次都在新建的空临时目录里跑,
+    // 信任它没有风险;用环境变量而不是 --skip-trust,旧版本不认识也不会报错。
+    env: { GEMINI_CLI_TRUST_WORKSPACE: 'true' },
     parse: (stdout) => parseJsonEnvelope(stdout),
   },
   {
@@ -434,7 +438,7 @@ function createAiAgents(options) {
         let settled = false;
         const child = spawn(file, adapter.args(ctx), {
           cwd: workDir,
-          env: Object.assign({}, env, { PATH: dirs.join(path.delimiter), NO_COLOR: '1', CI: '1' }),
+          env: Object.assign({}, env, adapter.env || {}, { PATH: dirs.join(path.delimiter), NO_COLOR: '1', CI: '1' }),
           stdio: [adapter.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
           detached: true,   // 独立进程组,取消时连同它派生的子进程一起结束
         });

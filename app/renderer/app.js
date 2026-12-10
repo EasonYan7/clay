@@ -1545,7 +1545,7 @@
       row.querySelector('.set-agent-path').classList.toggle('none', !a.path);
       const detail = row.querySelector('.set-agent-detail');
       const hint = st.key === 'auth' ? t('settings.ai.authHint', { agent: a.label })
-        : (test && test.detail) || '';
+        : aiShortDetail(test && test.detail);
       if (hint) { detail.hidden = false; detail.textContent = hint; }
       const testBtn = row.querySelector('.set-test');
       testBtn.textContent = t('settings.ai.test');
@@ -1567,6 +1567,15 @@
     how.className = 'set-note';
     how.textContent = t('settings.ai.how');
     mount.appendChild(how);
+  }
+
+  /* CLI 的报错常带整段 Node 调用栈:只留说明文字,去掉 "at ..." 行和通用前缀。 */
+  function aiShortDetail(text) {
+    if (!text) return '';
+    const lines = String(text).split(/\r?\n/).map((l) => l.trim())
+      .filter((l) => l && !/^at\s/.test(l) && !/^[{}\[\]]+,?$/.test(l));
+    const msg = lines.join(' ').replace(/^An unexpected critical error occurred:\s*/i, '').replace(/^\w*Error:\s*/, '');
+    return msg.length > 280 ? msg.slice(0, 280) + '…' : msg;
   }
 
   async function saveAiSettings(partial, redetect) {
