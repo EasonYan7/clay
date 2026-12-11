@@ -100,11 +100,13 @@ app.whenReady().then(async () => {
 
     const expect = (state, name, label) => {
       const spec = folders[name];
-      const dir = pathToFileURL(path.join(testDir, name) + path.sep).href.toLowerCase();
+      // 比较前统一解码、转小写:Windows 上 pathToFileURL 会转义 RUNNER~1 这类短路径里的字符。
+      const norm = (url) => decodeURIComponent(url).toLowerCase();
+      const dir = norm(pathToFileURL(path.join(testDir, name) + path.sep).href);
       assert.strictEqual(state.color, spec.color, `${label}: stylesheet from the wrong folder (${JSON.stringify(state)})`);
       assert.strictEqual(state.imgWidth, spec.size, `${label}: image from the wrong folder (${JSON.stringify(state)})`);
-      assert.ok(state.imgSrc.toLowerCase().startsWith(dir), `${label}: image URL ${state.imgSrc}`);
-      assert.ok(state.linkHref.toLowerCase().startsWith(dir), `${label}: stylesheet URL ${state.linkHref}`);
+      assert.ok(norm(state.imgSrc).startsWith(dir), `${label}: image URL ${state.imgSrc}`);
+      assert.ok(norm(state.linkHref).startsWith(dir), `${label}: stylesheet URL ${state.linkHref}`);
     };
     expect(result.first, 'a', 'first tab');
     expect(result.second, 'b', 'second tab');
