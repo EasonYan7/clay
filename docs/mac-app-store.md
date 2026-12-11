@@ -69,7 +69,7 @@ Open a local HTML file or paste code to start. Clay runs locally, needs no accou
 
 - 推广文本不参与搜索，可以随时修改、不需要提交新版本；名称、副标题、关键词和描述随下一个版本提交生效。当前上线版本的中文名称和副标题是「Clay」「可视化编辑 HTML」，英文名称是「Clay HTML Editor」。English (U.K.) 本地化照抄 U.S.，用于中国区的英文检索。
 - 关键词用英文逗号分隔、不加空格，不重复名称、副标题和分类里的词，英文最重要的词放最前。不写其他产品名，也不写 Clay 没有的功能，如模板、海报、建站工具。
-- 分类用 Developer Tools。技术支持网址用 https://aveera.site/clay/support/，对外支持邮箱是 sen@aveera.site（仓库将转为闭源，不再用 GitHub Issues）。
+- 分类用 Developer Tools。联系邮箱为 clay@aveera.site（隐私政策和 App 内「设置 › 关于 › 联系我们」均用它）。技术支持网址用 https://aveera.site/clay/support/（App Store Connect 的这一项必须是网页，不能填邮箱；仓库将闭源，不再用 GitHub Issues）。
 - 商店版的「Clay → 隐私政策」打开内置政策。App Store Connect 的隐私政策地址使用 https://aveera.site/clay/privacy/，内容与内置政策保持一致。
 - 截图用 [app-store-20261210](marketing/app-store-20261210/)：中英文各 10 张 2880 × 1800（第 2 张为 0.2.0 新增的 AI 修改），按文件名顺序上传到对应本地化；English (U.K.) 用英文版。在 Mac 上从 `app/` 运行 `./node_modules/.bin/electron ../scripts/marketing-assets/build-app-store.js` 可按当前界面重新生成；缺少 `scripts/readme-assets/audit-features.js` 时加 `--reuse ../docs/marketing/app-store-20261203`，第 6–8 张沿用上一版。Linux 缺少系统字体，生成的截图与 Mac 不一致。审核可以直接打开内置示例，也可以用自带的 HTML 文件验证编辑、保存和 PDF 导出。应用无需登录。
 
