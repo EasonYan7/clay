@@ -4,6 +4,7 @@ const { createSandboxFolders } = require('./sandbox-folders');
 const { RUN_SCHEME, createRunController } = require('./run-view');
 const { createAiAgents, API_PROVIDERS } = require('./ai-agents');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const crypto = require('crypto');
@@ -112,7 +113,15 @@ const MAIN_MESSAGES = {
     copy: '复制', pasteEdit: '粘贴', selectAll: '全选', view: '视图', reload: '重新加载',
     fullscreen: '全屏', devtools: '开发者工具', window: '窗口', minimize: '最小化', close: '关闭窗口',
     htmlPage: 'HTML 页面', cancel: '取消', overwrite: '覆盖原文件', overwriteMessage: '这会覆盖你导入的原文件',
-    allowFolder: '允许访问文件夹', allowFolderMessage: '请选择「{folder}」，以便 Clay 读取页面资源和保存文件。',
+    allowFolder: '允许访问', allowFolderMessage: '已为你定位到「{folder}」，直接点「允许访问」即可（也可以选它的上层文件夹，如「文稿」）。',
+    folderAccessTitle: 'Clay 需要访问「{folder}」文件夹',
+    folderAccessDetail: 'App Store 版 Clay 运行在 macOS 沙盒中，只能读写你授权过的文件夹。为了加载页面里的图片等资源并把文件保存到这里，需要你授权一次。\n\n接下来会弹出一个文件夹窗口，直接点「允许访问」即可。授权会被记住，以后不再询问。',
+    folderAccessContinue: '继续', folderMismatchTitle: '选择的文件夹不包含「{folder}」',
+    folderMismatchDetail: '你选的是「{selected}」。请选择「{folder}」本身，或包含它的上层文件夹。',
+    grantFolders: '授权文件夹…', onboardingTitle: '先授权一个存放网页的文件夹',
+    onboardingDetail: 'App Store 版 Clay 受 macOS 沙盒保护，只能访问你授权过的文件夹。建议授权你平时存放 HTML 文件的位置（例如「文稿」或「桌面」），之后在其中打开、保存和导出文件都不会再弹出授权窗口。\n\n也可以稍后在菜单「文件 › 授权文件夹…」里设置。',
+    onboardingChoose: '选择文件夹…', onboardingLater: '以后再说', grantFolderButton: '授权此文件夹',
+    grantFolderMessage: '选择一个文件夹，Clay 将可以访问其中的所有文件（含子文件夹）。',
     overwriteDetail: '原文件会被 Clay 导出的版本替换，无法撤销。', pdfFile: 'PDF 文件', invalidPath: '文件路径无效', invalidData: '数据格式错误',
     pdfTooTall: '页面高度超过单页 PDF 的 30000 像素上限，请缩短页面后重试',
     pdfTooWide: '页面宽度超过单页 PDF 的 4000 像素上限，请缩窄页面后重试',
@@ -140,7 +149,15 @@ const MAIN_MESSAGES = {
     pasteEdit: 'Paste', selectAll: 'Select All', view: 'View', reload: 'Reload', fullscreen: 'Toggle Full Screen',
     devtools: 'Developer Tools', window: 'Window', minimize: 'Minimize', close: 'Close Window',
     htmlPage: 'HTML Page', cancel: 'Cancel', overwrite: 'Overwrite Original', overwriteMessage: 'This will overwrite the imported source file',
-    allowFolder: 'Allow Folder Access', allowFolderMessage: 'Select “{folder}” so Clay can open page assets and save files there.',
+    allowFolder: 'Allow Access', allowFolderMessage: '“{folder}” is already selected. Just click “Allow Access” (or choose a parent folder such as Documents).',
+    folderAccessTitle: 'Clay needs access to the “{folder}” folder',
+    folderAccessDetail: 'The App Store version of Clay runs in the macOS sandbox and can only use folders you allow. Grant access once so Clay can load the page’s images and other assets and save files there.\n\nIn the next window, just click “Allow Access”. Clay remembers it and won’t ask again.',
+    folderAccessContinue: 'Continue', folderMismatchTitle: 'The selected folder does not contain “{folder}”',
+    folderMismatchDetail: 'You chose “{selected}”. Choose “{folder}” itself or a folder that contains it.',
+    grantFolders: 'Allow Folder Access…', onboardingTitle: 'Allow a folder for your pages',
+    onboardingDetail: 'The App Store version of Clay is protected by the macOS sandbox and can only use folders you allow. Choose where you keep your HTML files (for example Documents or Desktop), and opening, saving and exporting there won’t ask again.\n\nYou can also do this later from File › Allow Folder Access….',
+    onboardingChoose: 'Choose Folder…', onboardingLater: 'Not Now', grantFolderButton: 'Allow This Folder',
+    grantFolderMessage: 'Choose a folder. Clay will be able to use every file in it, including subfolders.',
     overwriteDetail: 'Clay will replace the original file with the exported version. This cannot be undone.',
     pdfFile: 'PDF File', invalidPath: 'Invalid file path', invalidData: 'Invalid data format',
     pdfTooTall: 'The page is taller than the 30000px single-page PDF limit. Shorten it and try again.',
@@ -232,18 +249,89 @@ function resolveHtmlPath(filePath, { mustExist = false } = {}) {
 
 const fileCapabilities = new Map();
 
+function folderLabel(directory) {
+  return path.basename(directory) || directory;
+}
+
+/* App Store 版在沙盒里:NSOpenPanel 选中的单个文件之外,同目录的图片资源和临时文件都读写不到,
+ * 必须额外拿到文件夹的 security-scoped bookmark。以前直接再弹一个文件夹面板,用户看不懂、
+ * 选错了也静默失败,以为“怎么都打不开”。现在先用一句话说明原因,选错会说明并重试,
+ * 已授权的上层文件夹(首次启动引导里选的「文稿」等)覆盖其中所有子文件夹,不再重复询问。 */
 async function authorizeSandboxFolder(filePath) {
   if (!sandboxFolders) return true;
   if (typeof filePath !== 'string' || !path.isAbsolute(filePath) || filePath.includes('\0')) return false;
   const directory = path.dirname(path.resolve(filePath));
-  return sandboxFolders.authorize(directory, (defaultPath) => dialog.showOpenDialog(win, {
-    title: mt('allowFolder'),
-    message: mt('allowFolderMessage').replace('{folder}', () => path.basename(defaultPath) || defaultPath),
-    buttonLabel: mt('allowFolder'),
-    defaultPath,
-    properties: ['openDirectory'],
+  return sandboxFolders.authorize(directory, async (defaultPath, { attempt, mismatch }) => {
+    const folder = folderLabel(defaultPath);
+    const explain = attempt === 0
+      ? { type: 'info', message: mt('folderAccessTitle'), detail: mt('folderAccessDetail') }
+      : { type: 'warning', message: mt('folderMismatchTitle'),
+        detail: mt('folderMismatchDetail').replace('{selected}', () => folderLabel(mismatch || '')) };
+    const { response } = await dialog.showMessageBox(win, {
+      ...explain,
+      message: explain.message.replace('{folder}', () => folder),
+      detail: explain.detail.replace(/\{folder\}/g, () => folder),
+      buttons: [mt('folderAccessContinue'), mt('cancel')],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response !== 0) return { canceled: true };
+    return dialog.showOpenDialog(win, {
+      title: mt('allowFolder'),
+      message: mt('allowFolderMessage').replace('{folder}', () => folder),
+      buttonLabel: mt('allowFolder'),
+      defaultPath,
+      properties: ['openDirectory'],
+      securityScopedBookmarks: true,
+    });
+  });
+}
+
+/* 沙盒里 app.getPath('documents') 指向容器内的 Documents,用户在 Finder 里找不到;
+ * 对话框默认位置要用真实的家目录。 */
+function userDocumentsPath() {
+  if (!isStoreBuild) return app.getPath('documents');
+  try {
+    return path.join(os.userInfo().homedir, 'Documents');
+  } catch (err) {
+    return app.getPath('documents');
+  }
+}
+
+function chooseGrantedFolder() {
+  return sandboxFolders.addFolder(() => dialog.showOpenDialog(win, {
+    title: mt('grantFolders').replace(/…$/, ''),
+    message: mt('grantFolderMessage'),
+    buttonLabel: mt('grantFolderButton'),
+    defaultPath: userDocumentsPath(),
+    properties: ['openDirectory', 'createDirectory'],
     securityScopedBookmarks: true,
-  }));
+  })).catch(() => null);
+}
+
+function onboardingMarkerPath() {
+  return path.join(app.getPath('userData'), 'sandbox-onboarding-done');
+}
+
+/* 商店版首次启动:还没有任何授权文件夹时,主动说明沙盒限制并引导授权一个工作文件夹。
+ * 只问一次(选“以后再说”也记下),之后可在「文件 › 授权文件夹…」里补。 */
+async function runStoreOnboarding() {
+  if (!sandboxFolders || process.env.CLAY_USERDATA || sandboxFolders.hasAnyFolder()) return;
+  if (fs.existsSync(onboardingMarkerPath())) return;
+  try {
+    fs.mkdirSync(path.dirname(onboardingMarkerPath()), { recursive: true });
+    fs.writeFileSync(onboardingMarkerPath(), new Date().toISOString());
+  } catch (err) { /* 写不进标记最多下次再问一次 */ }
+  if (!win || win.isDestroyed()) return;
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'info',
+    message: mt('onboardingTitle'),
+    detail: mt('onboardingDetail'),
+    buttons: [mt('onboardingChoose'), mt('onboardingLater')],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  if (response === 0) await chooseGrantedFolder();
 }
 
 function grantFileCapability(filePath, { read = true, write = true, mustExist = false } = {}) {
@@ -877,6 +965,10 @@ function buildMenu() {
           accelerator: 'CmdOrCtrl+E',
           click: () => win && win.webContents.send('clay-menu', 'copy-code'),
         },
+        ...(isStoreBuild ? [
+          { type: 'separator' },
+          { id: 'clay-grant-folders', label: mt('grantFolders'), click: () => { void chooseGrantedFolder(); } },
+        ] : []),
         ...(isWindows ? [
           { type: 'separator' },
           { id: 'clay-settings', label: mt('settings'), accelerator: 'Ctrl+,', click: () => win && win.webContents.send('clay-menu', 'settings') },
@@ -955,7 +1047,7 @@ ipcMain.handle('clay:save-file', async (event, defaultName, content, sourcePath)
   const safeSourcePath = sourcePath ? hasFileCapability(sourcePath, 'write') : null;
   if (sourcePath && !safeSourcePath && !isStoreBuild) return null;
   const safeDefaultName = sanitizeDefaultFileName(defaultName, 'page-clay.html');
-  const startDir = safeSourcePath ? path.dirname(safeSourcePath) : app.getPath('documents');
+  const startDir = safeSourcePath ? path.dirname(safeSourcePath) : userDocumentsPath();
   const { canceled, filePath } = await dialog.showSaveDialog(win, {
     title: mt('saveAs').replace(/…$/, ''),
     defaultPath: path.join(startDir, safeDefaultName),
@@ -1061,7 +1153,7 @@ ipcMain.handle('clay:export-pdf', async (event, defaultName, html, width, height
   } else {
     const res = await dialog.showSaveDialog(win, {
       title: mt('exportPdf').replace(/…$/, ''),
-      defaultPath: path.join(app.getPath('documents'), safeDefaultName),
+      defaultPath: path.join(userDocumentsPath(), safeDefaultName),
       filters: [{ name: mt('pdfFile'), extensions: ['pdf'] }],
     });
     if (res.canceled || !res.filePath) return null;
@@ -1072,7 +1164,9 @@ ipcMain.handle('clay:export-pdf', async (event, defaultName, html, width, height
     || path.extname(filePath).toLowerCase() !== '.pdf') {
     return { ok: false, error: mt('invalidPath') };
   }
-  if (!await authorizeSandboxFolder(filePath)) return null;
+  // 导出 PDF 只写保存面板选中的这一个文件,沙盒已授予它的写权限,不再追加文件夹授权弹窗。
+  // 没有文件夹权限时无法在旁边建临时文件,就直接写目标文件。
+  const atomicWrite = !sandboxFolders || sandboxFolders.hasAccess(path.dirname(path.resolve(filePath)));
 
   let shotWin = null;
   let wrapWin = null;
@@ -1224,9 +1318,13 @@ ipcMain.handle('clay:export-pdf', async (event, defaultName, html, width, height
     if (wrapRenderFailure) throw new Error(mt('pdfSnapshotFailed') + ': ' + wrapRenderFailure);
 
     const pdf = await wrapWin.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true });
-    tmpPdf = filePath + '.claytmp-' + process.pid + '-' + crypto.randomBytes(8).toString('hex');
-    fs.writeFileSync(tmpPdf, pdf, { flag: 'wx' });
-    fs.renameSync(tmpPdf, filePath);
+    if (atomicWrite) {
+      tmpPdf = filePath + '.claytmp-' + process.pid + '-' + crypto.randomBytes(8).toString('hex');
+      fs.writeFileSync(tmpPdf, pdf, { flag: 'wx' });
+      fs.renameSync(tmpPdf, filePath);
+    } else {
+      fs.writeFileSync(filePath, pdf);
+    }
     return { ok: true, path: filePath };
   } catch (err) {
     return { ok: false, error: String(err && err.message || err) };
@@ -1720,6 +1818,7 @@ app.whenReady().then(() => {
   });
   buildMenu();
   createWindow();
+  if (isStoreBuild) win.once('ready-to-show', () => { void runStoreOnboarding(); });
   // Development and isolated regression runs never contact the release service automatically.
   if (updater && app.isPackaged && process.platform === 'darwin') {
     const checkInBackground = () => {

@@ -116,6 +116,59 @@ async function checkStoreSaveAsWithoutExistingCapability() {
   }
 }
 
+async function checkStoreFolderAccessFlow() {
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clay-store-folder-test-')));
+  const pages = path.join(directory, 'site');
+  fs.mkdirSync(pages);
+  const first = path.join(pages, 'first.html');
+  const second = path.join(pages, 'second.html');
+  fs.writeFileSync(first, 'first');
+  fs.writeFileSync(second, 'second');
+  const handlers = new Map();
+  const calls = [];
+  let nextFile = first;
+  const electron = {
+    app: {
+      getPath: () => path.join(directory, 'data'), on() {}, once() {}, whenReady: () => ({ then() {} }),
+      startAccessingSecurityScopedResource: () => () => {},
+    },
+    ipcMain: { handle: (name, callback) => handlers.set(name, callback), on() {} },
+    protocol: { registerSchemesAsPrivileged() {} },
+    dialog: {
+      showOpenDialog: async (_win, options) => {
+        calls.push(['open', options.properties[0], options.message || '']);
+        return options.properties[0] === 'openFile'
+          ? { canceled: false, filePaths: [nextFile] }
+          // Picking the parent folder must also be accepted.
+          : { canceled: false, filePaths: [directory], bookmarks: ['parent-bookmark'] };
+      },
+      showMessageBox: async (_win, options) => { calls.push(['message', options.message]); return { response: 0 }; },
+    },
+  };
+  const context = {
+    require: (name) => name === 'electron' ? electron
+      : name.startsWith('./') ? require(path.join(appDir, name)) : require(name),
+    process: { platform: 'darwin', mas: true, env: {}, pid: process.pid },
+    __dirname: appDir,
+    module: { exports: {} },
+  };
+  vm.runInNewContext(mainSource + '\nisTrustedMainFrameEvent = () => true; currentLocale = "zh-CN";', context);
+  const open = handlers.get('clay:open-file');
+  try {
+    assert.strictEqual((await open({})).content, 'first');
+    assert.deepStrictEqual(calls.map((call) => call.slice(0, 2)), [
+      ['open', 'openFile'], ['message', 'Clay 需要访问「site」文件夹'], ['open', 'openDirectory']]);
+    assert(calls[2][2].includes('site'), 'the folder panel must say which folder to allow');
+    calls.length = 0;
+    nextFile = second;
+    assert.strictEqual((await open({})).content, 'second');
+    assert.deepStrictEqual(calls.map((call) => call.slice(0, 2)), [['open', 'openFile']],
+      'a folder that is already allowed must not prompt again');
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 async function run() {
   const mac = inspectMain('darwin');
   const windows = inspectMain('win32');
@@ -158,6 +211,9 @@ async function run() {
     assert.strictEqual(infoWindow.webPreferences.javascript, false);
   }
   await checkStoreSaveAsWithoutExistingCapability();
+  await checkStoreFolderAccessFlow();
+  assert(store.menu[1].submenu.some((item) => item.id === 'clay-grant-folders'));
+  assert(!mac.menu[1].submenu.some((item) => item.id === 'clay-grant-folders'));
   assert(!windows.menu.some((item) => item.submenu.some((child) => child.role === 'hide')));
   assert(windows.menu[0].submenu.some((item) => item.role === 'quit' && item.label === 'Exit'));
   assert(windows.menu[0].submenu.some((item) => item.role === 'close'));
