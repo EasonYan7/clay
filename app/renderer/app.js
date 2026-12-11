@@ -734,7 +734,9 @@
       const link = holder.content.firstElementChild;
       return !!(link && /(^|\s)stylesheet(\s|$)/i.test(link.getAttribute('rel') || ''));
     });
-    const signature = JSON.stringify(source);
+    // 签名带上当前 base:两个文件夹里的页面常引用同名的 style.css,原文相同,
+    // 但已插入的 <link> 只按插入时的 base 加载过一次,切标签后必须重建才会读新文件夹。
+    const signature = JSON.stringify([doc.baseURI, source]);
     const existing = [...doc.querySelectorAll('[data-clay-fidelity]')];
     if (doc.documentElement.__clayFidelitySignature === signature && existing.length === source.length) return;
     existing.forEach((n) => n.remove());
@@ -821,6 +823,7 @@
       }
       const wrapper = ed.getWrapper();
       if (!wrapper) return;
+      const baseURI = doc && doc.baseURI;
       // "DOM 显示的 src 跟组件模型里的原始 src 对不上"(被换成了失败占位图),或者
       // "src 没变但加载完了却是 0 宽"(失败但没触发占位替换)—— 从模型里的干净原值
       // 重新触发一次加载。先移除属性再设回去,确保浏览器一定当作"变了"重新发请求。
@@ -828,7 +831,13 @@
         const el = comp.getEl && comp.getEl();
         const real = comp.getAttributes && comp.getAttributes().src;
         if (!el || !real) return;
-        const broken = el.getAttribute('src') !== real || (el.complete && el.naturalWidth === 0);
+        // 切标签时图片可能在新 base 插入前就按上一页的文件夹加载成功了,看起来没坏。
+        // 实际加载的地址和按当前 base 解析的地址对不上,也要重载(srcset 由浏览器自选,跳过)。
+        let stale = false;
+        if (baseURI && el.currentSrc && !el.hasAttribute('srcset') && !/^(data|blob):/i.test(real)) {
+          try { stale = el.currentSrc !== new URL(real, baseURI).href; } catch (e) { stale = false; }
+        }
+        const broken = el.getAttribute('src') !== real || (el.complete && el.naturalWidth === 0) || stale;
         if (!broken) return;
         el.removeAttribute('src');
         el.setAttribute('src', real);
