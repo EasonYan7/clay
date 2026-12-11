@@ -1639,7 +1639,12 @@
     };
     if (info && info.store) button('settings.about.privacy', () => window.clay.openInfoPage('privacy'));
     if (info) button('settings.about.notices', () => window.clay.openInfoPage('notices'));
+    if (info) button('settings.about.contact', () => window.clay.openInfoPage('contact'));
     mount.appendChild(actions);
+    const contact = document.createElement('p');
+    contact.className = 'set-note set-about-contact';
+    contact.textContent = t('settings.about.contactNote', { email: 'clay@aveera.site' });
+    mount.appendChild(contact);
   }
 
   /* 版本号:每个 agent 单独、同时去问,谁先回来先显示。 */
