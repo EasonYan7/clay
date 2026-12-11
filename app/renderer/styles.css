@@ -964,14 +964,16 @@ body.light .empty-card h1 em::after {
 /* API 直连行:Key 输入 + 保存 / 删除 + 模型 */
 .set-api-fields { display: flex; gap: 6px; align-items: center; padding-left: 16px; margin-top: 2px; }
 .set-api-fields [hidden] { display: none; }
-.set-api-fields .set-key, .set-api-fields .set-model {
+.set-api-fields .set-key, .set-api-fields .set-model, .set-api-fields .set-base, .set-api-fields .set-preset {
   padding: 4px 8px; border-radius: var(--radius-sm); border: 1px solid var(--border-2);
   background: var(--surface); color: var(--text); font-size: 12px;
 }
-.set-api-fields .set-key { flex: 1; min-width: 0; font-family: var(--mono); }
-.set-api-fields .set-key:focus { outline: none; border-color: var(--accent); }
+.set-api-fields .set-key, .set-api-fields .set-model, .set-api-fields .set-base { flex: 1; min-width: 0; font-family: var(--mono); }
+.set-api-fields .set-preset { flex: 0 0 auto; max-width: 42%; }
+.set-api-fields input:focus { outline: none; border-color: var(--accent); }
+.set-api-fields input:disabled { opacity: .5; }
 .set-agents + .set-note { margin-bottom: 16px; }
-.set-api-fields .set-key::placeholder { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+.set-api-fields input::placeholder { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
 .set-consent { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-left: 16px; color: var(--text-2); font-size: 12px; }
 .set-link { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; }
 .set-link:hover { text-decoration: underline; }

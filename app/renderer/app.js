@@ -1350,7 +1350,7 @@
       const code = res && res.error;
       if (code === 'cancelled') return finish('');
       const errKey = 'ai.err.' + code;
-      const known = ['not-installed', 'timeout', 'bad-output', 'agent-failed', 'prompt-too-large', 'auth', 'no-key', 'no-consent'].indexOf(code) > -1;
+      const known = ['not-installed', 'timeout', 'bad-output', 'agent-failed', 'prompt-too-large', 'auth', 'no-key', 'no-consent', 'no-endpoint', 'no-model'].indexOf(code) > -1;
       let text = known ? t(errKey, { agent: agentLabel }) : t('ai.err.generic', { error: (res && (res.detail || res.error)) || '' });
       if (res && res.detail && known) text += '\n' + res.detail;
       return finish(text);
@@ -1456,7 +1456,7 @@
   function aiStatusOf(agent) {
     const test = settingsState.tests.get(agent.id);
     if (!agent.available) return agent.kind === 'api'
-      ? { key: 'missing', text: t('settings.ai.status.noKey') }
+      ? { key: 'missing', text: t(!agent.baseUrl ? 'settings.ai.status.notSet' : !agent.hasKey ? 'settings.ai.status.noKey' : 'settings.ai.status.noModel') }
       : { key: 'missing', text: t('settings.ai.status.missing') };
     if (agent.kind === 'api' && !agent.consent) return { key: 'installed', text: t('settings.ai.status.consent') };
     if (test && test.status === 'testing') return { key: 'testing', text: t('settings.ai.status.testing') };
@@ -1767,7 +1767,8 @@
     mount.appendChild(how);
   }
 
-  /* API 直连那一行:Key 只写不读(主进程只回末四位),模型可选。 */
+  /* API 直连那一行:任意 OpenAI 兼容接口。地址、模型存在设置里;Key 只写不读(主进程只回末四位)。
+   * 换了接口地址(origin)主进程会删掉 Key 和同意,这里只负责提示。 */
   function buildApiRow(a) {
     const st = aiStatusOf(a);
     const test = settingsState.tests.get(a.id);
@@ -1778,10 +1779,16 @@
       '<div class="set-agent-main"><span class="set-dot"></span><b></b><span class="set-ver"></span>' +
         '<span class="set-status"></span></div>' +
       '<div class="set-api-fields">' +
+        '<select class="set-preset"></select>' +
+        '<input type="url" class="set-base" autocomplete="off" spellcheck="false"></div>' +
+      '<div class="set-api-fields">' +
+        '<input type="text" class="set-model" autocomplete="off" spellcheck="false" list="set-model-list">' +
+        '<datalist id="set-model-list"></datalist>' +
+        '<button type="button" class="btn btn-soft btn-sm set-list-models"></button></div>' +
+      '<div class="set-api-fields">' +
         '<input type="password" class="set-key" autocomplete="off" spellcheck="false">' +
         '<button type="button" class="btn btn-soft btn-sm set-key-save"></button>' +
-        '<button type="button" class="btn btn-soft btn-sm set-key-clear"></button>' +
-        '<select class="set-model"></select></div>' +
+        '<button type="button" class="btn btn-soft btn-sm set-key-clear"></button></div>' +
       '<div class="set-agent-detail" hidden></div>' +
       '<div class="set-consent"><span></span><button type="button" class="set-link set-consent-toggle"></button></div>' +
       '<div class="set-agent-actions">' +
@@ -1789,13 +1796,52 @@
         '<button type="button" class="btn btn-soft btn-sm set-key-link"></button>' +
         '<button type="button" class="btn btn-soft btn-sm set-privacy-link"></button></div>';
     row.querySelector('.set-dot').className = 'set-dot ' + st.key;
-    row.querySelector('b').textContent = a.label;
-    row.querySelector('.set-ver').textContent = a.available ? a.keyHint || '' : '';
+    row.querySelector('b').textContent = t('settings.ai.apiTitle');
+    row.querySelector('.set-ver').textContent = a.hasKey ? a.keyHint || '' : '';
     row.querySelector('.set-status').textContent = st.text;
     row.querySelector('.set-status').className = 'set-status ' + st.key;
+
+    const preset = row.querySelector('.set-preset');
+    preset.setAttribute('aria-label', t('settings.ai.preset'));
+    [{ id: '', label: t('settings.ai.presetCustom') }].concat(a.presets || []).forEach((p) => {
+      const o = document.createElement('option');
+      o.value = p.id;
+      o.textContent = p.label;
+      preset.appendChild(o);
+    });
+    preset.value = a.preset || '';
+    const base = row.querySelector('.set-base');
+    base.placeholder = t('settings.ai.baseUrlPlaceholder');
+    base.setAttribute('aria-label', t('settings.ai.baseUrl'));
+    base.value = a.baseUrl || '';
+    preset.onchange = () => {
+      const p = (a.presets || []).find((x) => x.id === preset.value);
+      if (!p) { base.focus(); return; }
+      saveApiEndpoint(a, { baseUrl: p.baseUrl, model: p.model || '' });
+    };
+    base.onchange = () => saveApiEndpoint(a, { baseUrl: base.value });
+
+    const model = row.querySelector('.set-model');
+    model.placeholder = t('settings.ai.modelPlaceholder');
+    model.setAttribute('aria-label', t('settings.ai.model'));
+    model.value = a.model || '';
+    model.disabled = !a.baseUrl;
+    const list = row.querySelector('#set-model-list');
+    (settingsState.models || []).forEach((m) => {
+      const o = document.createElement('option');
+      o.value = m;
+      list.appendChild(o);
+    });
+    model.onchange = () => saveApiEndpoint(a, { model: model.value });
+    const listBtn = row.querySelector('.set-list-models');
+    listBtn.textContent = t('settings.ai.listModels');
+    listBtn.hidden = !(a.hasKey && window.clay && window.clay.aiListModels);
+    listBtn.onclick = () => listApiModels(a);
+
     const input = row.querySelector('.set-key');
-    input.placeholder = a.available ? t('settings.ai.keyReplace') : t('settings.ai.keyPlaceholder');
+    input.placeholder = a.hasKey ? t('settings.ai.keyReplace') : t('settings.ai.keyPlaceholder');
     input.setAttribute('aria-label', t('settings.ai.keyLabel', { agent: a.label }));
+    input.disabled = !a.baseUrl;
     const save = row.querySelector('.set-key-save');
     save.textContent = t('settings.ai.keySave');
     save.disabled = true;
@@ -1804,18 +1850,9 @@
     save.onclick = () => saveApiKey(a.id, input.value);
     const clear = row.querySelector('.set-key-clear');
     clear.textContent = t('settings.ai.keyClear');
-    clear.hidden = !a.available;
+    clear.hidden = !a.hasKey;
     clear.onclick = () => saveApiKey(a.id, '');
-    const model = row.querySelector('.set-model');
-    model.setAttribute('aria-label', t('settings.ai.model'));
-    (a.models || []).forEach((m) => {
-      const o = document.createElement('option');
-      o.value = m;
-      o.textContent = m;
-      model.appendChild(o);
-    });
-    model.value = a.model || '';
-    model.onchange = () => { a.model = model.value; saveAiSettings({ models: { [a.id]: model.value } }); };
+
     const detail = row.querySelector('.set-agent-detail');
     const hint = st.key === 'auth' ? t('settings.ai.keyAuthHint', { agent: a.label }) : aiShortDetail(test && test.detail);
     if (hint) { detail.hidden = false; detail.textContent = hint; }
@@ -1825,6 +1862,7 @@
     testBtn.disabled = st.key === 'testing';
     testBtn.onclick = async () => { if (await ensureApiConsent(a.id)) testAiAgent(a.id); else renderSettings(); };
     const consent = row.querySelector('.set-consent');
+    consent.hidden = !a.baseUrl;
     consent.querySelector('span').textContent = t(a.consent ? 'settings.ai.consentOn' : 'settings.ai.consentOff', { agent: a.label });
     const toggle = consent.querySelector('.set-consent-toggle');
     toggle.textContent = t(a.consent ? 'settings.ai.consentRevoke' : 'settings.ai.consentGive');
@@ -1835,13 +1873,55 @@
     };
     const privacy = row.querySelector('.set-privacy-link');
     privacy.textContent = t('settings.ai.privacy', { agent: a.label });
-    privacy.hidden = !(a.privacyUrl && window.clay && window.clay.aiOpenKeyPage);
-    privacy.onclick = () => window.clay.aiOpenKeyPage(a.id, 'privacy');
+    privacy.hidden = !(a.privacyUrl && a.preset && window.clay && window.clay.aiOpenKeyPage);
+    privacy.onclick = () => window.clay.aiOpenKeyPage(a.preset, 'privacy');
     const link = row.querySelector('.set-key-link');
     link.textContent = t('settings.ai.keyGet');
-    link.hidden = !(a.keyUrl && window.clay && window.clay.aiOpenKeyPage);
-    link.onclick = () => window.clay.aiOpenKeyPage(a.id);
+    link.hidden = !(a.keyUrl && a.preset && window.clay && window.clay.aiOpenKeyPage);
+    link.onclick = () => window.clay.aiOpenKeyPage(a.preset);
     return row;
+  }
+
+  function applyApiEntry(entry) {
+    if (!entry) return;
+    const list = aiState.agents || [];
+    const i = list.findIndex((x) => x.id === entry.id);
+    const clean = Object.assign({}, entry);
+    delete clean.ok;
+    if (i > -1) list[i] = Object.assign({}, list[i], clean);
+    else list.push(clean);
+  }
+
+  /* 改接口地址 / 模型。换了服务器时主进程已删掉旧 Key 和同意,提示一下。 */
+  async function saveApiEndpoint(a, api) {
+    if (!(window.clay && window.clay.aiSettings)) return;
+    let res = null;
+    try { res = await window.clay.aiSettings({ api }); } catch (e) { res = null; }
+    if (res && res.rejected && res.rejected.length) { toast(t('settings.ai.baseUrlBad')); renderSettings(); return; }
+    if (res && res.settings) aiState.settings = res.settings;
+    if (res && res.api) {
+      if (a.hasKey && !res.api.hasKey) toast(t('settings.ai.endpointChanged'));
+      if (res.api.baseUrl !== a.baseUrl) settingsState.models = [];
+      applyApiEntry(res.api);
+    }
+    settingsState.tests.delete(a.id);
+    renderSettings();
+  }
+
+  async function listApiModels(a) {
+    if (!(window.clay && window.clay.aiListModels)) return;
+    if (!(await ensureApiConsent(a.id))) { renderSettings(); return; }
+    let res = null;
+    try { res = await window.clay.aiListModels(); } catch (e) { res = null; }
+    if (!res || !res.ok) {
+      toast(t('settings.ai.modelsFailed') + (res && res.detail ? '：' + aiShortDetail(res.detail) : ''));
+      return;
+    }
+    settingsState.models = res.models || [];
+    renderSettings();
+    toast(t('settings.ai.modelsFound', { n: settingsState.models.length }));
+    const model = document.querySelector('#settings-ai .set-api .set-model');
+    if (model && !model.value) model.focus();
   }
 
   /* 发给第三方 AI 前的明确同意(App Review 5.1.2(i)):首次用某家 API 前问一次,可在设置里撤回。 */
@@ -1863,10 +1943,9 @@
 
   async function setApiConsent(id, on) {
     let res = null;
-    try { res = await window.clay.aiSettings({ consent: { [id]: on } }); } catch (e) { res = null; }
+    try { res = await window.clay.aiSettings({ api: { consent: on } }); } catch (e) { res = null; }
     if (res && res.settings) aiState.settings = res.settings;
-    const a = (aiState.agents || []).find((x) => x.id === id);
-    if (a) a.consent = !!(res && res.settings && res.settings.consent && res.settings.consent[id]);
+    if (res && res.api) applyApiEntry(res.api);
     if (!on) settingsState.tests.delete(id);
   }
 
@@ -1875,15 +1954,16 @@
     if (key && key.trim() && !(await ensureApiConsent(id))) { toast(t('ai.consent.declined')); return; }
     let res = null;
     try { res = await window.clay.aiSetKey(id, key); } catch (e) { res = null; }
-    if (!res || !res.ok) { toast(t(res && res.error === 'bad-key' ? 'settings.ai.keyBad' : 'settings.ai.keyFailed')); return; }
-    const list = aiState.agents || [];
-    const i = list.findIndex((x) => x.id === id);
-    const entry = Object.assign({}, res);
-    delete entry.ok;
-    if (i > -1) list[i] = Object.assign({}, list[i], entry);
+    if (!res || !res.ok) {
+      toast(t(res && res.error === 'bad-key' ? 'settings.ai.keyBad' : res && res.error === 'no-endpoint' ? 'settings.ai.keyNeedsUrl' : 'settings.ai.keyFailed'));
+      return;
+    }
+    applyApiEntry(res);
     settingsState.tests.delete(id);
     renderSettings();
-    if (res.available) {
+    if (res.hasKey && !res.available) {
+      toast(t('settings.ai.keySavedNoModel'));
+    } else if (res.available) {
       toast(t('settings.ai.keySaved', { agent: res.label }));
       testAiAgent(id);
       if (editor) {

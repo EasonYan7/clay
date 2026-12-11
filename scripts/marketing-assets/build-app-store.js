@@ -117,7 +117,7 @@ async function captureNovaFlow(win, lang, dir) {
     fs.writeFileSync(path.join(dir, 'select-style.json'), JSON.stringify(await js(BOXES)) + '\n');
     await js('ed.select(null);true');
 
-    // AI editing as in the App Store build: three numbered targets, DeepSeek over the user's own API key.
+    // AI editing as in the App Store build: three numbered targets, an OpenAI-compatible API (DeepSeek) over the user's own key.
     await js(`ed.select(['40k+', '99.9%', '4.9/5'].map(n => ed.getWrapper().find('*').find(c => { const t = c.getEl().textContent;
       return t.includes(n) && ['40k+', '99.9%', '4.9/5'].every(o => o === n || !t.includes(o)); })));true`);
     assert.strictEqual(await js('ed.getSelectedAll().length'), 3, 'Three statistics must be selected');
@@ -129,7 +129,7 @@ async function captureNovaFlow(win, lang, dir) {
       const rs = ed.getSelectedAll().map(c => c.getEl().getBoundingClientRect());
       pop.style.top = Math.round(f.top + Math.max(...rs.map(r => r.bottom)) + 28) + 'px';
       pop.style.left = Math.round(f.left + rs[2].right - pop.offsetWidth) + 'px'; return true; })()`);
-    await js(`(() => { const pop = document.querySelector('#ai-pop'); pop.querySelector('.ai-agent').value = 'deepseek';
+    await js(`(() => { const pop = document.querySelector('#ai-pop'); pop.querySelector('.ai-agent').value = 'api';
       pop.querySelector('.ai-input').value = ${JSON.stringify(copy.aiPrompt)}; document.activeElement && document.activeElement.blur(); return true; })()`);
     assert(await js(`!document.querySelector('#ai-pop').hidden && document.querySelectorAll('#sel-num-layer .sel-num-box').length === 3`), 'AI popover and numbers must show');
     await capture(win, path.join(dir, 'ai-edit.png'));
@@ -238,10 +238,10 @@ async function render(win, lang) {
 }
 
 app.whenReady().then(async () => {
-  // Stand-in for the preload bridge: saving is a no-op, and AI is DeepSeek only, as in the App Store build.
+  // Stand-in for the preload bridge: saving is a no-op, and AI is one OpenAI-compatible API (DeepSeek here), as in the App Store build.
   const bridge = path.join(temp, 'bridge.js');
   fs.writeFileSync(bridge, `window.clay = { saveFile: async () => null, aiAgents: async () => ({ supported: true, cliSupported: false,
-    agents: [{ id: 'deepseek', label: 'DeepSeek', kind: 'api', available: true, status: 'ready' }], settings: { preferred: 'deepseek' } }) };`);
+    agents: [{ id: 'api', label: 'DeepSeek', kind: 'api', available: true, hasKey: true, consent: true, status: 'ready' }], settings: { preferred: 'api' } }) };`);
   const win = new BrowserWindow({ width: W, height: H, useContentSize: true, show: false,
     webPreferences: { contextIsolation: false, nodeIntegration: false, sandbox: false, preload: bridge } });
   try {

@@ -220,20 +220,56 @@ const ADAPTERS = [
 ];
 
 /* ── API 直连 ─────────────────────────────
- * 不经过本地 CLI,直接调模型的 HTTP 接口(OpenAI 兼容 Chat Completions + JSON 输出)。
- * 只要一个 API Key,商店版(沙盒)和 Windows 也能用。新增一家:在这里加一项。 */
-const API_PROVIDERS = [
-  {
-    id: 'deepseek',
-    label: 'DeepSeek',
-    baseUrl: 'https://api.deepseek.com',
-    models: ['deepseek-flash', 'deepseek-v4-pro'],
-    defaultModel: 'deepseek-flash',
-    keyUrl: 'https://platform.deepseek.com/api_keys',
-    privacyUrl: 'https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html',
-  },
+ * 不经过本地 CLI,直接调任意 OpenAI 兼容接口(Chat Completions)。用户填接口地址、模型和 API Key,
+ * 商店版(沙盒)和 Windows 也能用。下面的常用服务只用来一键填地址;“获取 Key / 隐私政策”
+ * 只会打开这份名单里的官方页面,不会打开用户填的任意地址。 */
+const API_ID = 'api';
+const API_PRESETS = [
+  { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash',
+    keyUrl: 'https://platform.deepseek.com/api_keys', privacyUrl: 'https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html' },
+  { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1',
+    keyUrl: 'https://platform.openai.com/api-keys', privacyUrl: 'https://openai.com/policies/privacy-policy/' },
+  { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1',
+    keyUrl: 'https://openrouter.ai/settings/keys', privacyUrl: 'https://openrouter.ai/privacy' },
+  { id: 'moonshot', label: 'Kimi (Moonshot)', baseUrl: 'https://api.moonshot.cn/v1',
+    keyUrl: 'https://platform.moonshot.cn/console/api-keys' },
+  { id: 'qwen', label: '通义千问 (DashScope)', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    keyUrl: 'https://bailian.console.aliyun.com/?apiKey=1' },
+  { id: 'zhipu', label: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    keyUrl: 'https://open.bigmodel.cn/usercenter/apikeys' },
+  { id: 'siliconflow', label: 'SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1',
+    keyUrl: 'https://cloud.siliconflow.cn/account/ak' },
+  { id: 'ollama', label: 'Ollama', baseUrl: 'http://127.0.0.1:11434/v1' },
 ];
+const LEGACY_DEEPSEEK = 'deepseek';   // 0.2.0 只支持 DeepSeek,设置和 Key 都存在这个 id 下
 const MAX_KEY_LENGTH = 300;
+const MAX_URL_LENGTH = 300;
+const MODEL_RE = /^[\w.:/@+-]{1,120}$/;
+const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+
+/* 接口地址只在主进程里校验:https,或本机回环地址上的 http(Ollama、LM Studio 等);
+ * 不许带账号密码、查询串和锚点。去掉末尾的 / 和误贴的 /chat/completions,不自动补 /v1。 */
+function normalizeBaseUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  let text = raw.trim();
+  if (!text || text.length > MAX_URL_LENGTH) return '';
+  let u;
+  try { u = new URL(text); } catch (e) { return ''; }
+  const loopback = LOOPBACK_HOSTS.indexOf(u.hostname) > -1;
+  if (!(u.protocol === 'https:' || (u.protocol === 'http:' && loopback))) return '';
+  if (u.username || u.password || u.search || u.hash || text.indexOf('?') > -1 || text.indexOf('#') > -1) return '';
+  let pathname = u.pathname.replace(/\/+$/, '').replace(/\/chat\/completions$/i, '').replace(/\/+$/, '');
+  return u.origin + pathname;
+}
+
+function originOf(baseUrl) {
+  try { return baseUrl ? new URL(baseUrl).origin : ''; } catch (e) { return ''; }
+}
+
+function presetFor(baseUrl) {
+  const n = normalizeBaseUrl(baseUrl);
+  return n ? API_PRESETS.find((p) => normalizeBaseUrl(p.baseUrl) === n) || null : null;
+}
 
 function keyHint(key) {
   return key ? '••••' + key.slice(-4) : '';
@@ -282,7 +318,7 @@ function isExecutable(file) {
   }
 }
 
-const DEFAULT_SETTINGS = { preferred: '', timeoutSec: 180, paths: {}, models: {}, consent: {} };
+const DEFAULT_SETTINGS = { preferred: '', timeoutSec: 180, paths: {}, api: { baseUrl: '', model: '', consentOrigin: '' } };
 const MIN_TIMEOUT_SEC = 30;
 const MAX_TIMEOUT_SEC = 600;
 const AUTH_ERROR_RE = /log ?in|sign(ed)? ?in|not logged|auth|unauthori[sz]ed|credential|api[ _-]?key|\b401\b|\b403\b|oauth|token (expired|invalid)/i;
@@ -297,18 +333,14 @@ function isAdapterBinary(adapter, file) {
  * 避免设置项被用来启动任意程序。 */
 function sanitizeSettings(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
-  const out = { preferred: '', timeoutSec: DEFAULT_SETTINGS.timeoutSec, paths: {}, models: {}, consent: {} };
-  // 把内容发给第三方 AI 前必须经用户明确同意(App Review 5.1.2(i)):只记 true,撤回即删除
-  if (src.consent && typeof src.consent === 'object') {
-    API_PROVIDERS.forEach((p) => { if (src.consent[p.id] === true) out.consent[p.id] = true; });
-  }
-  if (typeof src.preferred === 'string' && (ADAPTERS.some((a) => a.id === src.preferred)
-    || API_PROVIDERS.some((p) => p.id === src.preferred))) out.preferred = src.preferred;
-  if (src.models && typeof src.models === 'object') {
-    API_PROVIDERS.forEach((p) => {
-      if (p.models.indexOf(src.models[p.id]) > -1) out.models[p.id] = src.models[p.id];
-    });
-  }
+  const out = { preferred: '', timeoutSec: DEFAULT_SETTINGS.timeoutSec, paths: {}, api: { baseUrl: '', model: '', consentOrigin: '' } };
+  const api = src.api && typeof src.api === 'object' ? src.api : migrateLegacyApi(src);
+  out.api.baseUrl = normalizeBaseUrl(api.baseUrl);
+  if (out.api.baseUrl && typeof api.model === 'string' && MODEL_RE.test(api.model.trim())) out.api.model = api.model.trim();
+  // 把内容发给第三方 AI 前必须经用户明确同意(App Review 5.1.2(i)):同意只对当时的接口地址(origin)有效
+  if (out.api.baseUrl && api.consentOrigin === originOf(out.api.baseUrl)) out.api.consentOrigin = api.consentOrigin;
+  const preferred = src.preferred === LEGACY_DEEPSEEK ? API_ID : src.preferred;
+  if (typeof preferred === 'string' && (ADAPTERS.some((a) => a.id === preferred) || preferred === API_ID)) out.preferred = preferred;
   const t = Number(src.timeoutSec);
   if (Number.isFinite(t)) out.timeoutSec = Math.round(Math.min(MAX_TIMEOUT_SEC, Math.max(MIN_TIMEOUT_SEC, t)));
   if (src.paths && typeof src.paths === 'object') {
@@ -318,6 +350,19 @@ function sanitizeSettings(raw) {
     });
   }
   return out;
+}
+
+/* 0.2.0 的设置:models.deepseek / consent.deepseek / preferred 'deepseek' → 指向 DeepSeek 的通用接口 */
+function migrateLegacyApi(src) {
+  const models = src.models && typeof src.models === 'object' ? src.models : {};
+  const consent = src.consent && typeof src.consent === 'object' ? src.consent : {};
+  if (!(models[LEGACY_DEEPSEEK] || consent[LEGACY_DEEPSEEK] === true || src.preferred === LEGACY_DEEPSEEK)) return {};
+  const ds = API_PRESETS[0];
+  return {
+    baseUrl: ds.baseUrl,
+    model: typeof models[LEGACY_DEEPSEEK] === 'string' ? models[LEGACY_DEEPSEEK] : ds.model,
+    consentOrigin: consent[LEGACY_DEEPSEEK] === true ? originOf(ds.baseUrl) : '',
+  };
 }
 
 function firstLine(text) {
@@ -336,7 +381,6 @@ function createAiAgents(options) {
     set: (id, value) => { if (value) memorySecrets.set(id, value); else memorySecrets.delete(id); },
   };
   const fetchImpl = opts.fetch || ((...args) => fetch(...args));
-  const apiBaseUrls = opts.apiBaseUrls || {};
   const tmpRoot = opts.tmpDir || os.tmpdir();
   const running = new Map();   // requestId -> child
   let searchPathPromise = null;
@@ -357,13 +401,23 @@ function createAiAgents(options) {
   function setSettings(partial) {
     const src = partial && typeof partial === 'object' ? partial : {};
     const merged = { preferred: settings.preferred, timeoutSec: settings.timeoutSec,
-      paths: Object.assign({}, settings.paths), models: Object.assign({}, settings.models),
-      consent: Object.assign({}, settings.consent) };
-    if (src.consent && typeof src.consent === 'object') Object.assign(merged.consent, src.consent);
+      paths: Object.assign({}, settings.paths), api: Object.assign({}, settings.api) };
     if ('preferred' in src) merged.preferred = src.preferred;
-    if (src.models && typeof src.models === 'object') Object.assign(merged.models, src.models);
     if ('timeoutSec' in src) merged.timeoutSec = src.timeoutSec;
     const rejected = [];
+    let clearKey = false;
+    if (src.api && typeof src.api === 'object') {
+      const before = originOf(settings.api.baseUrl);
+      if ('baseUrl' in src.api) {
+        const next = typeof src.api.baseUrl === 'string' && src.api.baseUrl.trim() ? normalizeBaseUrl(src.api.baseUrl) : '';
+        if (src.api.baseUrl && !next) rejected.push(API_ID);
+        else merged.api.baseUrl = next;
+      }
+      if ('model' in src.api) merged.api.model = typeof src.api.model === 'string' ? src.api.model.trim() : '';
+      // Key 和同意都绑在接口的 origin 上:换了服务器就一起作废,Key 不会被发到新地址
+      if (originOf(merged.api.baseUrl) !== before) { merged.api.consentOrigin = ''; clearKey = true; }
+      if ('consent' in src.api) merged.api.consentOrigin = src.api.consent === true ? originOf(merged.api.baseUrl) : '';
+    }
     if (src.paths && typeof src.paths === 'object') {
       Object.keys(src.paths).forEach((id) => {
         const adapter = ADAPTERS.find((a) => a.id === id);
@@ -375,6 +429,7 @@ function createAiAgents(options) {
       });
     }
     settings = sanitizeSettings(merged);
+    if (clearKey) { try { secrets.set(API_ID, null); } catch (e) { /* 忽略 */ } }
     if (opts.settingsFile) {
       try {
         fs.mkdirSync(path.dirname(opts.settingsFile), { recursive: true });
@@ -385,7 +440,7 @@ function createAiAgents(options) {
         return { ok: false, settings: getSettings(), rejected, error: String(e && e.message || e) };
       }
     }
-    return { ok: true, settings: getSettings(), rejected };
+    return { ok: true, settings: getSettings(), rejected, api: apiEntry() };
   }
 
   function searchPath() {
@@ -424,21 +479,42 @@ function createAiAgents(options) {
 
   /* refresh:重新问一次登录 shell(用户刚装好某个 agent 时用)。
    * versions:false 时只找路径(毫秒级),版本号交给 version() 逐个并行补上,界面先到先显示。 */
-  function apiEntry(p) {
+  /* 读 Key 时顺带迁移 0.2.0 存在 deepseek 下的 Key(只在第一次读到时搬一次)。 */
+  function readKey() {
     let key = null;
-    try { key = secrets.get(p.id); } catch (e) { key = null; }
+    try { key = secrets.get(API_ID); } catch (e) { key = null; }
+    if (key) return key;
+    let legacy = null;
+    try { legacy = secrets.get(LEGACY_DEEPSEEK); } catch (e) { legacy = null; }
+    if (!legacy) return null;
+    const ds = API_PRESETS[0];
+    if (settings.api.baseUrl && originOf(settings.api.baseUrl) !== originOf(ds.baseUrl)) return null;
+    if (!settings.api.baseUrl) setSettings({ api: { baseUrl: ds.baseUrl, model: ds.model } });
+    try { secrets.set(API_ID, legacy); secrets.set(LEGACY_DEEPSEEK, null); } catch (e) { /* 下次再搬 */ }
+    return legacy;
+  }
+
+  function apiEntry() {
+    const key = readKey();
+    const baseUrl = settings.api.baseUrl;
+    const preset = presetFor(baseUrl);
+    let host = '';
+    try { host = baseUrl ? new URL(baseUrl).host : ''; } catch (e) { host = ''; }
     return {
-      id: p.id,
-      label: p.label,
+      id: API_ID,
+      label: preset ? preset.label : host || 'API',
       kind: 'api',
-      available: !!key,
+      available: !!(key && baseUrl && settings.api.model),
+      hasKey: !!key,
       keyHint: keyHint(key || ''),
-      model: settings.models[p.id] || p.defaultModel,
-      models: p.models.slice(),
-      keyUrl: p.keyUrl,
-      privacyUrl: p.privacyUrl,
-      host: new URL(p.baseUrl).host,
-      consent: settings.consent[p.id] === true,
+      baseUrl,
+      model: settings.api.model,
+      preset: preset ? preset.id : '',
+      presets: API_PRESETS.map((p) => ({ id: p.id, label: p.label, baseUrl: p.baseUrl, model: p.model || '' })),
+      keyUrl: !!(preset && preset.keyUrl),
+      privacyUrl: !!(preset && preset.privacyUrl),
+      host,
+      consent: !!baseUrl && settings.api.consentOrigin === originOf(baseUrl),
     };
   }
 
@@ -457,54 +533,97 @@ function createAiAgents(options) {
         version: file && withVersions ? await versionOf(file) : '',
       };
     }));
-    return { supported: true, cliSupported, agents: cli.concat(API_PROVIDERS.map(apiEntry)), settings: getSettings() };
+    return { supported: true, cliSupported, agents: cli.concat([apiEntry()]), settings: getSettings() };
   }
 
   /* API Key 只进不出:渲染进程拿到的只有“有没有”和末四位。 */
   function setApiKey(id, key) {
-    const p = API_PROVIDERS.find((x) => x.id === id);
-    if (!p) return { ok: false, error: 'unknown-agent' };
+    if (id !== API_ID) return { ok: false, error: 'unknown-agent' };
     const value = typeof key === 'string' ? key.trim() : '';
     if (value.length > MAX_KEY_LENGTH || /\s/.test(value)) return { ok: false, error: 'bad-key' };
-    try { secrets.set(id, value || null); }
+    if (value && !settings.api.baseUrl) return { ok: false, error: 'no-endpoint' };
+    try { secrets.set(API_ID, value || null); }
     catch (e) { return { ok: false, error: 'store-failed', detail: String(e && e.message || e) }; }
-    return Object.assign({ ok: true }, apiEntry(p));
+    return Object.assign({ ok: true }, apiEntry());
   }
 
-  async function runApi(p, prompt, requestId, runOpts) {
-    let key = null;
-    try { key = secrets.get(p.id); } catch (e) { key = null; }
-    if (!key) return { ok: false, error: 'no-key' };
-    if (settings.consent[p.id] !== true) return { ok: false, error: 'no-consent' };
+  /* 准备一次请求:地址、模型、Key、同意都齐了才发。 */
+  function apiReady() {
+    const key = readKey();
+    const baseUrl = settings.api.baseUrl;
+    if (!baseUrl) return { error: 'no-endpoint' };
+    if (!key) return { error: 'no-key' };
+    if (settings.api.consentOrigin !== originOf(baseUrl)) return { error: 'no-consent' };
+    return { key, baseUrl };
+  }
+
+  function httpError(res, text) {
+    let msg = '';
+    const body = tryJson(text);
+    if (body && body.error) msg = typeof body.error === 'string' ? body.error : (body.error.message || '');
+    if (!msg && res.status === 404) msg = 'not found (check the API address, many services end with /v1)';
+    return ('HTTP ' + res.status + (msg ? ': ' + msg : '')).slice(0, 600);
+  }
+
+  /* 设置里“获取模型列表”:GET {base}/models,只回模型 id。 */
+  async function listModels() {
+    const ready = apiReady();
+    if (ready.error) return { ok: false, error: ready.error };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    try {
+      const res = await fetchImpl(ready.baseUrl + '/models', {
+        headers: { Authorization: 'Bearer ' + ready.key }, signal: controller.signal, redirect: 'error',
+      });
+      const text = await res.text();
+      if (!res.ok) return { ok: false, error: res.status === 401 || res.status === 403 ? 'auth' : 'agent-failed', detail: httpError(res, text) };
+      const body = tryJson(text);
+      const list = body && Array.isArray(body.data) ? body.data : (body && Array.isArray(body.models) ? body.models : []);
+      const ids = list.map((m) => (m && (m.id || m.name)) || '').filter((m) => typeof m === 'string' && MODEL_RE.test(m));
+      return { ok: true, models: Array.from(new Set(ids)).sort().slice(0, 500) };
+    } catch (err) {
+      return { ok: false, error: 'agent-failed', detail: String(err && (err.cause && err.cause.message || err.message) || err).slice(0, 600) };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function runApi(prompt, requestId, runOpts) {
+    const ready = apiReady();
+    if (ready.error) return { ok: false, error: ready.error };
+    if (!settings.api.model) return { ok: false, error: 'no-model' };
+    const key = ready.key;
     const controller = new AbortController();
     const entry = { cancelled: false, cancel: () => controller.abort() };
     if (requestId) running.set(requestId, entry);
     const timeoutMs = (runOpts && runOpts.timeoutMs) || opts.timeoutMs || settings.timeoutSec * 1000 || RUN_TIMEOUT_MS;
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+    const base = {
+      model: settings.api.model,
+      messages: [
+        { role: 'system', content: 'You edit HTML for Clay. Always answer with a single valid json object exactly as the user describes, and nothing else.' },
+        { role: 'user', content: prompt },
+      ],
+      stream: false,
+    };
+    // 不是每家兼容接口都认 response_format / max_tokens:被 400/422 拒绝时去掉这两项再试一次
+    const send = (body) => fetchImpl(ready.baseUrl + '/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+      redirect: 'error',   // 跳转可能把 Key 带到别的服务器
+    });
     try {
-      const res = await fetchImpl((apiBaseUrls[p.id] || p.baseUrl).replace(/\/$/, '') + '/chat/completions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-        body: JSON.stringify({
-          model: settings.models[p.id] || p.defaultModel,
-          messages: [
-            { role: 'system', content: 'You edit HTML for Clay. Always answer with a single valid json object exactly as the user describes, and nothing else.' },
-            { role: 'user', content: prompt },
-          ],
-          response_format: { type: 'json_object' },
-          max_tokens: 8192,
-          stream: false,
-        }),
-        signal: controller.signal,
-      });
-      const text = await res.text();
+      let res = await send(Object.assign({}, base, { response_format: { type: 'json_object' }, max_tokens: 8192 }));
+      let text = await res.text();
+      if (res.status === 400 || res.status === 422) {
+        res = await send(base);
+        text = await res.text();
+      }
       if (!res.ok) {
-        let msg = '';
-        const body = tryJson(text);
-        if (body && body.error) msg = typeof body.error === 'string' ? body.error : (body.error.message || '');
-        const detail = ('HTTP ' + res.status + (msg ? ': ' + msg : '')).slice(0, 600);
-        return { ok: false, error: res.status === 401 || res.status === 403 ? 'auth' : 'agent-failed', detail };
+        return { ok: false, error: res.status === 401 || res.status === 403 ? 'auth' : 'agent-failed', detail: httpError(res, text) };
       }
       const body = tryJson(text);
       const choice = body && body.choices && body.choices[0];
@@ -536,7 +655,7 @@ function createAiAgents(options) {
       'Connectivity check from Clay. Do not use any tools. Reply with exactly this JSON and nothing else: {"summary":"ok","edits":[]}',
       'test-' + agentId + '-' + Date.now().toString(36), { timeoutMs: 60000 });
     if (res.ok) return { status: 'ready' };
-    if (res.error === 'not-installed' || res.error === 'no-key') return { status: 'missing' };
+    if (res.error === 'not-installed' || res.error === 'no-key' || res.error === 'no-endpoint' || res.error === 'no-model') return { status: 'missing' };
     if (res.error === 'auth') return { status: 'auth', detail: res.detail || '' };
     if (res.error === 'no-consent') return { status: 'consent' };
     if (res.error === 'timeout') return { status: 'timeout' };
@@ -547,13 +666,13 @@ function createAiAgents(options) {
   }
 
   async function run(agentId, prompt, requestId, runOpts) {
-    const provider = API_PROVIDERS.find((p) => p.id === agentId);
+    const provider = agentId === API_ID;
     const adapter = ADAPTERS.find((a) => a.id === agentId);
     if (!provider && !adapter) return { ok: false, error: 'unknown-agent' };
     if (!provider && !cliSupported) return { ok: false, error: 'unsupported' };
     if (typeof prompt !== 'string' || !prompt.trim()) return { ok: false, error: 'empty-prompt' };
     if (Buffer.byteLength(prompt, 'utf8') > MAX_PROMPT_BYTES) return { ok: false, error: 'prompt-too-large' };
-    if (provider) return runApi(provider, prompt, requestId, runOpts);
+    if (provider) return runApi(prompt, requestId, runOpts);
     const file = await resolveAdapter(adapter);
     if (!file) return { ok: false, error: 'not-installed' };
 
@@ -635,7 +754,7 @@ function createAiAgents(options) {
     running.forEach((entry) => { entry.cancelled = true; entry.cancel(); });
   }
 
-  return { detect, version, run, test, cancel, cancelAll, getSettings, setSettings, setApiKey, supported, cliSupported };
+  return { detect, version, run, test, cancel, cancelAll, getSettings, setSettings, setApiKey, listModels, supported, cliSupported };
 }
 
 function killTree(child) {
@@ -652,7 +771,9 @@ function lastLines(text) {
 
 module.exports = {
   createAiAgents,
-  API_PROVIDERS,
+  API_ID,
+  API_PRESETS,
+  normalizeBaseUrl,
   sanitizeSettings,
   ADAPTERS,
   PATCH_SCHEMA,
