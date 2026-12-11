@@ -82,6 +82,7 @@ jobs:
           xvfb-run --auto-servernum --server-args="-screen 0 1440x900x24"
           sh -c 'npm run test:editor --prefix app &&
           npm run test:fidelity --prefix app &&
+          npm run test:canvas-tab-base --prefix app &&
           npm run test:i18n --prefix app &&
           npm run test:renderer-state --prefix app &&
           npm run test:undo-canvas --prefix app &&
@@ -120,7 +121,7 @@ jobs:
           npm run test:windows-shell --prefix app -- --force-device-scale-factor=1.5
       - name: Run cross-platform Electron suites
         run: |
-          foreach ($suite in 'editor', 'fidelity', 'i18n', 'renderer-state', 'undo-canvas', 'svg') {
+          foreach ($suite in 'editor', 'fidelity', 'canvas-tab-base', 'i18n', 'renderer-state', 'undo-canvas', 'svg') {
             npm run "test:$suite" --prefix app
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
