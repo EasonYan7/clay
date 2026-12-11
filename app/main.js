@@ -2,7 +2,7 @@ const { app, BrowserWindow, Menu, dialog, ipcMain, net, shell, screen, protocol,
 const { createUpdater, RELEASE_PAGE } = require('./updater');
 const { createSandboxFolders } = require('./sandbox-folders');
 const { RUN_SCHEME, createRunController } = require('./run-view');
-const { createAiAgents, API_PROVIDERS } = require('./ai-agents');
+const { createAiAgents, API_PRESETS } = require('./ai-agents');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -58,16 +58,11 @@ function createSecretStore(file) {
     },
   };
 }
-// 自动化测试(设了 CLAY_USERDATA)才允许把 API 指到本地假服务器;按需读取,测试可以晚点再设
-const aiApiBaseUrls = process.env.CLAY_USERDATA ? {
-  get deepseek() { return process.env.CLAY_AI_API_BASE || undefined; },
-} : null;
 const aiAgents = createAiAgents({
   isStoreBuild,
   settingsFile: path.join(app.getPath('userData'), 'ai-settings.json'),
   secrets: createSecretStore(path.join(app.getPath('userData'), 'ai-keys.json')),
   fetch: (...args) => net.fetch(...args),
-  apiBaseUrls: aiApiBaseUrls,
 });
 app.once('will-quit', () => aiAgents.cancelAll());
 
@@ -1023,7 +1018,7 @@ function openPrivacyPolicy() {
   });
   policy.webContents.setWindowOpenHandler(({ url }) => {
     if (url === 'https://github.com/EasonYan7/clay/issues'
-      || API_PROVIDERS.some((p) => p.privacyUrl === url)) void shell.openExternal(url);
+      || API_PRESETS.some((p) => p.privacyUrl && p.privacyUrl === url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
   policy.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -1718,9 +1713,9 @@ ipcMain.handle('clay:ai-test', async (event, agentId) => {
 });
 
 /* 设置里“获取 API Key”“隐私政策”:只打开内置名单里的官方页面。 */
-ipcMain.handle('clay:ai-open-key-page', async (event, agentId, which) => {
+ipcMain.handle('clay:ai-open-key-page', async (event, presetId, which) => {
   if (!isTrustedMainFrameEvent(event)) return false;
-  const p = API_PROVIDERS.find((x) => x.id === agentId);
+  const p = API_PRESETS.find((x) => x.id === presetId);
   const url = p && (which === 'privacy' ? p.privacyUrl : p.keyUrl);
   if (!url) return false;
   await shell.openExternal(url);
@@ -1731,6 +1726,12 @@ ipcMain.handle('clay:ai-open-key-page', async (event, agentId, which) => {
 ipcMain.handle('clay:ai-set-key', async (event, agentId, key) => {
   if (!isTrustedMainFrameEvent(event) || typeof agentId !== 'string') return { ok: false, error: 'forbidden' };
   return aiAgents.setApiKey(agentId, typeof key === 'string' ? key : '');
+});
+
+/* 设置里“获取模型列表”:用已保存的地址和 Key 问一次 /models。 */
+ipcMain.handle('clay:ai-list-models', async (event) => {
+  if (!isTrustedMainFrameEvent(event)) return { ok: false, error: 'forbidden' };
+  return aiAgents.listModels();
 });
 
 ipcMain.handle('clay:ai-settings', async (event, partial) => {

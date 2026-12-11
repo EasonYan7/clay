@@ -284,90 +284,112 @@ app.whenReady().then(async () => {
     assert.deepStrictEqual(bad.rejected, ['claude'], 'non-claude executable rejected');
     assert.strictEqual(bad.settings.paths.claude, undefined);
 
-    // DeepSeek(API 直连):设置里填 Key → 只显示末四位、落盘不含明文 → 测试连接 → 弹层选它改元素
+    // OpenAI 兼容接口(API 直连):填地址和模型 → 填 Key → 只显示末四位、落盘不含明文 → 测试连接 → 弹层选它改元素
     const apiSeen = [];
     const server = http.createServer((req, res) => {
       let body = '';
       req.on('data', (c) => { body += c; });
       req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (req.url === '/v1/models') { apiSeen.push({ auth: req.headers.authorization, models: true }); return res.end(JSON.stringify({ data: [{ id: 'model-x' }, { id: 'model-y' }] })); }
         const json = JSON.parse(body);
-        apiSeen.push({ auth: req.headers.authorization, json });
+        apiSeen.push({ url: req.url, auth: req.headers.authorization, json });
         const user = json.messages[json.messages.length - 1].content;
         const patch = /Connectivity check/.test(user) ? { summary: 'ok', edits: [] }
           : { summary: '字号 44', edits: [{ element: 1, html: null, styles: [{ selector: '@self', declarations: [{ property: 'font-size', value: '44px' }] }], insertBefore: null, insertAfter: null }] };
-        res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(patch) }, finish_reason: 'stop' }] }));
       });
     });
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
-    process.env.CLAY_AI_API_BASE = 'http://127.0.0.1:' + server.address().port;
-    const dsRow = () => js(`(() => {
-      const r = document.querySelector('#settings-ai .set-agent[data-agent="deepseek"]');
+    const apiBase = 'http://127.0.0.1:' + server.address().port + '/v1';
+    const ROW = `#settings-ai .set-agent[data-agent="api"]`;
+    const apiRow = () => js(`(() => {
+      const r = document.querySelector('${ROW}');
       return r && { status: r.querySelector('.set-status').className.replace('set-status ', ''), hint: r.querySelector('.set-ver').textContent,
-        test: !r.querySelector('.set-test').hidden, clear: !r.querySelector('.set-key-clear').hidden, model: r.querySelector('.set-model').value };
+        test: !r.querySelector('.set-test').hidden, clear: !r.querySelector('.set-key-clear').hidden, model: r.querySelector('.set-model').value,
+        base: r.querySelector('.set-base').value, keyDisabled: r.querySelector('.set-key').disabled };
     })()`);
-    assert.deepStrictEqual(await dsRow(), { status: 'missing', hint: '', test: false, clear: false, model: 'deepseek-flash' });
+    assert.deepStrictEqual(await apiRow(), { status: 'missing', hint: '', test: false, clear: false, model: '', base: '', keyDisabled: true });
+    const setField = (cls, value) => js(`(() => {
+      const el = document.querySelector('${ROW} ${cls}'); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event('change')); return true;
+    })()`);
+    // 不合法的地址:拒绝并提示,什么都不存
+    await setField('.set-base', 'http://example.com/v1');
+    await wait(300);
+    assert.strictEqual((await apiRow()).base, '');
+    // 预设一键填地址
+    await setField('.set-preset', 'deepseek');
+    await wait(300);
+    assert.deepStrictEqual(await js(`(() => { const r = document.querySelector('${ROW}'); return [r.querySelector('.set-base').value, r.querySelector('.set-model').value, r.querySelector('.set-preset').value, !r.querySelector('.set-key-link').hidden]; })()`),
+      ['https://api.deepseek.com', 'deepseek-flash', 'deepseek', true]);
+    await setField('.set-base', apiBase + '/');
+    await wait(300);
+    await setField('.set-model', 'model-x');
+    await wait(300);
+    let r0 = await apiRow();
+    assert.strictEqual(r0.base, apiBase);
+    assert.strictEqual(r0.model, 'model-x');
+    assert.strictEqual(r0.keyDisabled, false);
     const typeKey = () => js(`(() => {
-      const input = document.querySelector('#settings-ai .set-agent[data-agent="deepseek"] .set-key');
+      const input = document.querySelector('${ROW} .set-key');
       input.value = 'sk-e2e-secret-9f3a';
       input.dispatchEvent(new Event('input'));
-      document.querySelector('#settings-ai .set-agent[data-agent="deepseek"] .set-key-save').click();
+      document.querySelector('${ROW} .set-key-save').click();
       return true;
     })()`);
     // 第一次填 Key 先弹同意框:拒绝 → 不保存、不发请求
     process.env.CLAY_TEST_CONFIRM_RESPONSE = '0';
     await typeKey();
     await wait(400);
-    assert.strictEqual((await dsRow()).status, 'missing', 'declined consent keeps key unsaved');
+    assert.strictEqual((await apiRow()).status, 'missing', 'declined consent keeps key unsaved');
     assert.strictEqual(apiSeen.length, 0);
     process.env.CLAY_TEST_CONFIRM_RESPONSE = '1';
-    await js(`(() => {
-      const input = document.querySelector('#settings-ai .set-agent[data-agent="deepseek"] .set-key');
-      input.value = 'sk-e2e-secret-9f3a';
-      input.dispatchEvent(new Event('input'));
-      document.querySelector('#settings-ai .set-agent[data-agent="deepseek"] .set-key-save').click();
-      return true;
-    })()`);
+    await typeKey();
     let d1 = null;
-    for (let i = 0; i < 50; i++) { d1 = await dsRow(); if (d1 && d1.status === 'ready') break; await wait(100); }
-    assert.deepStrictEqual(d1, { status: 'ready', hint: '••••9f3a', test: true, clear: true, model: 'deepseek-flash' }, 'deepseek ready: ' + JSON.stringify(d1));
+    for (let i = 0; i < 50; i++) { d1 = await apiRow(); if (d1 && d1.status === 'ready') break; await wait(100); }
+    assert.deepStrictEqual(d1, { status: 'ready', hint: '••••9f3a', test: true, clear: true, model: 'model-x', base: apiBase, keyDisabled: false }, 'api ready: ' + JSON.stringify(d1));
     assert.strictEqual(apiSeen[0].auth, 'Bearer sk-e2e-secret-9f3a');
+    assert.strictEqual(apiSeen[0].url, '/v1/chat/completions');
     assert.ok(!JSON.stringify(await js('window.clay.aiAgents()')).includes('sk-e2e'), 'renderer never sees the key');
     const keysFile = path.join(process.env.CLAY_USERDATA, 'ai-keys.json');
     if (fs.existsSync(keysFile)) assert.ok(!fs.readFileSync(keysFile, 'utf8').includes('sk-e2e'), 'key is not stored in plain text');
-    await js(`(() => { const s = document.querySelector('#settings-ai .set-agent[data-agent="deepseek"] .set-model'); s.value = 'deepseek-v4-pro'; s.dispatchEvent(new Event('change')); return true; })()`);
+    // 获取模型列表 → 填进候选
+    await js(`document.querySelector('${ROW} .set-list-models').click()`);
+    let opts = [];
+    for (let i = 0; i < 30; i++) { opts = await js(`[...document.querySelectorAll('#set-model-list option')].map((o) => o.value)`); if (opts.length) break; await wait(100); }
+    assert.deepStrictEqual(opts, ['model-x', 'model-y']);
+    await setField('.set-model', 'model-y');
     await wait(300);
     const savedAi = JSON.parse(fs.readFileSync(path.join(process.env.CLAY_USERDATA, 'ai-settings.json'), 'utf8'));
-    assert.strictEqual(savedAi.models.deepseek, 'deepseek-v4-pro');
-    assert.deepStrictEqual(savedAi.consent, { deepseek: true });
-    assert.match(await js(`document.querySelector('#settings-ai .set-agent[data-agent="deepseek"] .set-consent').textContent`), /DeepSeek/);
+    assert.deepStrictEqual(savedAi.api, { baseUrl: apiBase, model: 'model-y', consentOrigin: new URL(apiBase).origin });
+    assert.match(await js(`document.querySelector('${ROW} .set-consent').textContent`), /127\.0\.0\.1/);
     await js(`document.querySelector('#settings-modal .modal-close, #settings-modal [data-close]') && document.querySelector('#settings-modal .modal-close, #settings-modal [data-close]').click()`);
 
     await js(`(() => { const ed = window.__clayEditor; ed.select(ed.getWrapper().find('h1')[0]); return true; })()`);
     await js(`window.__clayEditor.runCommand('clay:ai-edit')`);
     await wait(200);
     const options = await js(`[...document.querySelectorAll('#ai-pop .ai-agent option')].map((o) => o.value)`);
-    assert.ok(options.includes('deepseek'), 'deepseek selectable in popover: ' + JSON.stringify(options));
+    assert.ok(options.includes('api'), 'api selectable in popover: ' + JSON.stringify(options));
     await js(`(() => {
       const pop = document.querySelector('#ai-pop');
-      const sel = pop.querySelector('.ai-agent'); sel.value = 'deepseek'; sel.dispatchEvent(new Event('change'));
+      const sel = pop.querySelector('.ai-agent'); sel.value = 'api'; sel.dispatchEvent(new Event('change'));
       pop.querySelector('.ai-input').value = '字号改成 44';
       pop.querySelector('.ai-go').click();
       return true;
     })()`);
     let dsSize = '';
     for (let i = 0; i < 60; i++) { dsSize = (await style()).size; if (dsSize === '44px') break; await wait(100); }
-    assert.strictEqual(dsSize, '44px', 'deepseek patch applied');
+    assert.strictEqual(dsSize, '44px', 'api patch applied');
     const last = apiSeen[apiSeen.length - 1].json;
-    assert.strictEqual(last.model, 'deepseek-v4-pro');
+    assert.strictEqual(last.model, 'model-y');
     assert.deepStrictEqual(last.response_format, { type: 'json_object' });
     assert.match(last.messages[1].content, /字号改成 44/);
     // 撤回同意 → 弹层里再用会先问;拒绝则不发请求
     await js(`window.__clay.openSettings('ai')`);
     await wait(300);
-    await js(`document.querySelector('#settings-ai .set-agent[data-agent="deepseek"] .set-consent-toggle').click()`);
+    await js(`document.querySelector('${ROW} .set-consent-toggle').click()`);
     await wait(300);
-    assert.strictEqual((await dsRow()).status, 'installed');
+    assert.strictEqual((await apiRow()).status, 'installed');
     await js(`document.querySelector('#settings-modal [data-close]').click()`);
     const sentBefore = apiSeen.length;
     process.env.CLAY_TEST_CONFIRM_RESPONSE = '0';
@@ -376,7 +398,7 @@ app.whenReady().then(async () => {
     await wait(200);
     await js(`(() => {
       const pop = document.querySelector('#ai-pop');
-      const sel = pop.querySelector('.ai-agent'); sel.value = 'deepseek'; sel.dispatchEvent(new Event('change'));
+      const sel = pop.querySelector('.ai-agent'); sel.value = 'api'; sel.dispatchEvent(new Event('change'));
       pop.querySelector('.ai-input').value = '字号改成 50';
       pop.querySelector('.ai-go').click();
       return true;
@@ -385,6 +407,16 @@ app.whenReady().then(async () => {
     assert.strictEqual(apiSeen.length, sentBefore, 'no request after consent withdrawn and declined');
     assert.match(await js(`document.querySelector('#ai-pop .ai-msg').textContent`), /同意|allow/i);
     delete process.env.CLAY_TEST_CONFIRM_RESPONSE;
+    // 换到别的服务器:旧 Key 和同意一起清掉
+    await js(`window.__clay.openSettings('ai')`);
+    await wait(300);
+    await setField('.set-base', 'https://other.example.com/v1');
+    await wait(400);
+    const moved = await apiRow();
+    assert.strictEqual(moved.hint, '');
+    assert.strictEqual(moved.clear, false);
+    assert.strictEqual(moved.status, 'missing');
+    await js(`document.querySelector('#settings-modal [data-close]').click()`);
     await new Promise((r) => server.close(r));
 
     process.stdout.write('ai-edit.e2e: ok\n');
