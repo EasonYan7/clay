@@ -86,6 +86,9 @@ let updater = null;
 let updateDialogBusy = false;
 let updateMenuPhase = null;
 let installOnClose = false;
+// ⌘Q、程序坞「退出」、关机都会先发 before-quit。关窗需要渲染端确认未保存内容，
+// 拦下的 close 会让 Electron 放弃这次退出；记住退出意图，确认关窗后再退出一次。
+let quitRequested = false;
 let windowPreferences = {};
 let windowPreferencesTimer = null;
 let appMenuOpen = false;
@@ -818,7 +821,7 @@ function createWindow() {
     // The real macOS app intentionally stays resident after its last window
     // closes.  The isolated production runner, however, must observe a
     // process exit after exercising the same renderer-approved close path.
-    if (process.env.CLAY_TEST_CLOSE) app.quit();
+    if (quitRequested || (process.env.CLAY_TEST_CLOSE && process.env.CLAY_TEST_CLOSE !== 'resident')) app.quit();
   });
 }
 
@@ -1432,6 +1435,7 @@ ipcMain.on('clay:close-result', async (event, shouldClose) => {
   if (!shouldClose) {
     closeRequestPending = false;
     installOnClose = false;
+    quitRequested = false;
     return;
   }
   const target = win;
@@ -1439,6 +1443,7 @@ ipcMain.on('clay:close-result', async (event, shouldClose) => {
   installOnClose = false;
   if (quitForUpdate && !await updater.openInstaller()) {
     closeRequestPending = false;
+    quitRequested = false;
     if (!target.isDestroyed()) {
       // The renderer has committed its close snapshot. Resume persistence
       // when installer verification/opening fails and the window stays open.
@@ -1459,6 +1464,9 @@ ipcMain.on('clay:close-result', async (event, shouldClose) => {
 if (process.env.CLAY_TEST_CLOSE) {
   ipcMain.on('clay:test-close-window', (event) => {
     if (isTrustedMainFrameEvent(event)) win.close();
+  });
+  ipcMain.on('clay:test-quit', (event) => {
+    if (isTrustedMainFrameEvent(event)) app.quit();
   });
   ipcMain.on('clay:test-trigger-stale-watch-error', (event) => {
     if (!isTrustedMainFrameEvent(event) || !previousSourceWatchForTest
@@ -1832,6 +1840,8 @@ app.whenReady().then(() => {
   }
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
+
+app.on('before-quit', () => { quitRequested = true; });
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();

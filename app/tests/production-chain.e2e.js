@@ -186,7 +186,7 @@ class CdpPage {
   }
 }
 
-async function launchOnce(userData, pdfOut, port) {
+async function launchOnce(userData, pdfOut, port, closeMode = '1') {
   const electronBinary = require('electron');
   let child = null;
   let output = '';
@@ -202,7 +202,7 @@ async function launchOnce(userData, pdfOut, port) {
         ...process.env,
         CLAY_USERDATA: userData,
         CLAY_PDF_OUT: pdfOut,
-        CLAY_TEST_CLOSE: '1',
+        CLAY_TEST_CLOSE: closeMode,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -255,12 +255,12 @@ async function launchOnce(userData, pdfOut, port) {
   }
 }
 
-async function launch(userData, pdfOut) {
+async function launch(userData, pdfOut, closeMode) {
   let lastError = null;
   for (let attempt = 1; attempt <= 3; attempt++) {
     const port = await freePort();
     try {
-      return await launchOnce(userData, pdfOut, port);
+      return await launchOnce(userData, pdfOut, port, closeMode);
     } catch (err) {
       lastError = err;
       if (!err.retryable || attempt === 3) throw err;
@@ -279,6 +279,18 @@ async function stopCleanly(session) {
   await session.page.evaluate(`(() => {
     if (!window.clay || !window.clay.testRequestClose) throw new Error('production close bridge missing');
     window.clay.testRequestClose();
+    return true;
+  })()`);
+  session.page.close();
+  return waitForProcess(session.child, 30000);
+}
+
+// 'resident' 模式下关窗不会替测试退出进程，和真实 macOS 应用一致：
+// 只有走 app.quit()（⌘Q）的路径才应该在确认关窗后真正退出。
+async function quitCleanly(session) {
+  await session.page.evaluate(`(() => {
+    if (!window.clay || !window.clay.testRequestQuit) throw new Error('production quit bridge missing');
+    window.clay.testRequestQuit();
     return true;
   })()`);
   session.page.close();
@@ -566,8 +578,23 @@ async function run() {
       sessionOpen: false,
     });
 
+    // 红灯关窗：macOS 应用保持驻留，不应退出。
+    session = await launch(userData, pdfPath, 'resident');
+    await session.page.evaluate('window.clay.testRequestClose()');
+    await sleep(2000);
+    assert.strictEqual(session.child.exitCode, null, 'closing the window must keep the app resident');
+    await stopAbnormally(session);
+    session = null;
+
+    // ⌘Q：渲染端确认关窗后，进程必须真正退出。
+    session = await launch(userData, pdfPath, 'resident');
+    const quit = await quitCleanly(session);
+    assert.strictEqual(quit.code, 0, `quit did not exit the app: ${JSON.stringify(quit)}`);
+    session = null;
+    assert.strictEqual(readWorkspace(userData).sessionOpen, false);
+
     succeeded = true;
-    process.stdout.write('production-chain.e2e: ok (electron . + main/preload + save/workspace/pdf/exit)\n');
+    process.stdout.write('production-chain.e2e: ok (electron . + main/preload + save/workspace/pdf/exit/quit)\n');
   } catch (err) {
     primaryError = err;
     diagnosticOutput = err.electronOutput || (session && session.getOutput && session.getOutput()) || '';
