@@ -92,6 +92,7 @@ contextBridge.exposeInMainWorld('clay', {
   ...(process.env.CLAY_TEST_CLOSE
     ? {
       testRequestClose: () => ipcRenderer.send('clay:test-close-window'),
+      testRequestQuit: () => ipcRenderer.send('clay:test-quit'),
       testTriggerStaleWatchError: () => ipcRenderer.send('clay:test-trigger-stale-watch-error'),
       testSourceWatchPath: () => ipcRenderer.invoke('clay:test-source-watch-path'),
     }
