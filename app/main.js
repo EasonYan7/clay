@@ -1011,13 +1011,16 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+// 对外支持渠道:隐私政策里的联系邮箱(仓库将转为闭源,不再用 GitHub Issues)
+const SUPPORT_MAILTO = 'mailto:sen@aveera.site';
+
 function openPrivacyPolicy() {
   const policy = new BrowserWindow({
     parent: win || undefined, width: 640, height: 560,
     webPreferences: { javascript: false, contextIsolation: true, sandbox: true },
   });
   policy.webContents.setWindowOpenHandler(({ url }) => {
-    if (url === 'https://github.com/EasonYan7/clay/issues'
+    if (url === SUPPORT_MAILTO
       || API_PRESETS.some((p) => p.privacyUrl && p.privacyUrl === url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
