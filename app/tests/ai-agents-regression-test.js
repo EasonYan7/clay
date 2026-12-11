@@ -50,7 +50,7 @@ async function main() {
     // Windows:本地 CLI 不可用,只剩 API 直连
     assert.strictEqual(d.supported, true);
     assert.strictEqual(d.cliSupported, false);
-    assert.deepStrictEqual(d.agents.map((a) => a.id), API_PROVIDERS.map((p) => p.id));
+    assert.deepStrictEqual(d.agents.map((a) => a.id), [API_ID]);
     assert.strictEqual((await agents.run('claude', 'x')).error, 'unsupported');
     await apiChecks(fs.mkdtempSync(path.join(os.tmpdir(), 'clay-ai-win-')));
     console.log('ai-agents: parsing + API ok (CLI process tests skipped on Windows)');
