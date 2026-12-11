@@ -906,6 +906,7 @@ ipcMain.handle('clay:app-info', (event) => {
 ipcMain.handle('clay:open-info-page', async (event, which) => {
   if (!isTrustedMainFrameEvent(event)) return false;
   if (which === 'notices') { openThirdPartyNotices(); return true; }
+  if (which === 'contact') { await shell.openExternal(CONTACT_MAILTO); return true; }
   if (which === 'privacy' && isStoreBuild) { openPrivacyPolicy(); return true; }
   return false;
 });
@@ -1011,13 +1012,17 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+// 联系方式只用邮箱:仓库将闭源,不再指向 GitHub Issues
+const CONTACT_EMAIL = 'clay@aveera.site';
+const CONTACT_MAILTO = 'mailto:' + CONTACT_EMAIL;
+
 function openPrivacyPolicy() {
   const policy = new BrowserWindow({
     parent: win || undefined, width: 640, height: 560,
     webPreferences: { javascript: false, contextIsolation: true, sandbox: true },
   });
   policy.webContents.setWindowOpenHandler(({ url }) => {
-    if (url === 'https://github.com/EasonYan7/clay/issues'
+    if (url === CONTACT_MAILTO
       || API_PRESETS.some((p) => p.privacyUrl && p.privacyUrl === url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
