@@ -225,23 +225,24 @@ const ADAPTERS = [
  * 只会打开这份名单里的官方页面,不会打开用户填的任意地址。 */
 const API_ID = 'api';
 const API_PRESETS = [
-  { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash',
-    keyUrl: 'https://platform.deepseek.com/api_keys', privacyUrl: 'https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html' },
   { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1',
     keyUrl: 'https://platform.openai.com/api-keys', privacyUrl: 'https://openai.com/policies/privacy-policy/' },
   { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1',
     keyUrl: 'https://openrouter.ai/settings/keys', privacyUrl: 'https://openrouter.ai/privacy' },
+  { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash',
+    keyUrl: 'https://platform.deepseek.com/api_keys', privacyUrl: 'https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html' },
   { id: 'moonshot', label: 'Kimi (Moonshot)', baseUrl: 'https://api.moonshot.cn/v1',
     keyUrl: 'https://platform.moonshot.cn/console/api-keys' },
-  { id: 'qwen', label: '通义千问 (DashScope)', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+  { id: 'qwen', label: 'Qwen (DashScope)', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     keyUrl: 'https://bailian.console.aliyun.com/?apiKey=1' },
-  { id: 'zhipu', label: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+  { id: 'zhipu', label: 'GLM (Zhipu)', baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
     keyUrl: 'https://open.bigmodel.cn/usercenter/apikeys' },
   { id: 'siliconflow', label: 'SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1',
     keyUrl: 'https://cloud.siliconflow.cn/account/ak' },
   { id: 'ollama', label: 'Ollama', baseUrl: 'http://127.0.0.1:11434/v1' },
 ];
 const LEGACY_DEEPSEEK = 'deepseek';   // 0.2.0 只支持 DeepSeek,设置和 Key 都存在这个 id 下
+const DEEPSEEK_PRESET = API_PRESETS.find((p) => p.id === LEGACY_DEEPSEEK);
 const MAX_KEY_LENGTH = 300;
 const MAX_URL_LENGTH = 300;
 const MODEL_RE = /^[\w.:/@+-]{1,120}$/;
@@ -357,7 +358,7 @@ function migrateLegacyApi(src) {
   const models = src.models && typeof src.models === 'object' ? src.models : {};
   const consent = src.consent && typeof src.consent === 'object' ? src.consent : {};
   if (!(models[LEGACY_DEEPSEEK] || consent[LEGACY_DEEPSEEK] === true || src.preferred === LEGACY_DEEPSEEK)) return {};
-  const ds = API_PRESETS[0];
+  const ds = DEEPSEEK_PRESET;
   return {
     baseUrl: ds.baseUrl,
     model: typeof models[LEGACY_DEEPSEEK] === 'string' ? models[LEGACY_DEEPSEEK] : ds.model,
@@ -487,7 +488,7 @@ function createAiAgents(options) {
     let legacy = null;
     try { legacy = secrets.get(LEGACY_DEEPSEEK); } catch (e) { legacy = null; }
     if (!legacy) return null;
-    const ds = API_PRESETS[0];
+    const ds = DEEPSEEK_PRESET;
     if (settings.api.baseUrl && originOf(settings.api.baseUrl) !== originOf(ds.baseUrl)) return null;
     if (!settings.api.baseUrl) setSettings({ api: { baseUrl: ds.baseUrl, model: ds.model } });
     try { secrets.set(API_ID, legacy); secrets.set(LEGACY_DEEPSEEK, null); } catch (e) { /* 下次再搬 */ }

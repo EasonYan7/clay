@@ -305,7 +305,7 @@ app.whenReady().then(async () => {
     const ROW = `#settings-ai .set-agent[data-agent="api"]`;
     const apiRow = () => js(`(() => {
       const r = document.querySelector('${ROW}');
-      return r && { status: r.querySelector('.set-status').className.replace('set-status ', ''), hint: r.querySelector('.set-ver').textContent,
+      return r && { status: r.querySelector('.set-status').className.replace('set-status ', ''), hint: /^•/.test(r.querySelector('.set-key').placeholder) ? r.querySelector('.set-key').placeholder : '',
         test: !r.querySelector('.set-test').hidden, clear: !r.querySelector('.set-key-clear').hidden, model: r.querySelector('.set-model').value,
         base: r.querySelector('.set-base').value, keyDisabled: r.querySelector('.set-key').disabled };
     })()`);
@@ -418,6 +418,20 @@ app.whenReady().then(async () => {
     assert.strictEqual(moved.status, 'missing');
     await js(`document.querySelector('#settings-modal [data-close]').click()`);
     await new Promise((r) => server.close(r));
+
+    // 商店版 / Windows:只有 API,不出现本机 agent、首选 agent 和“去用别的版本”之类的提示
+    const { ipcMain } = require('electron');
+    const only = await js('window.clay.aiAgents()');
+    ipcMain.removeHandler('clay:ai-agents');
+    ipcMain.handle('clay:ai-agents', () => Object.assign({}, only, { cliSupported: false, agents: only.agents.filter((a) => a.kind === 'api') }));
+    win.webContents.reload();
+    for (let i = 0; i < 60; i++) { await wait(200); if (await js(`!!(window.__clay && window.__clay.openSettings)`).catch(() => false)) break; }
+    await js(`window.__clay.openSettings('ai')`);
+    await wait(400);
+    assert.deepStrictEqual(await js(`[...document.querySelectorAll('#settings-ai .set-agent')].map((r) => r.dataset.agent)`), ['api']);
+    assert.strictEqual(await js(`!!document.querySelector('#set-ai-preferred, #set-ai-refresh')`), false);
+    assert.strictEqual(await js(`document.querySelectorAll('#set-ai-timeout').length`), 1);
+    assert.doesNotMatch(await js(`document.querySelector('.set-pane[data-pane="ai"]').innerText`), /Claude|Codex|直装|direct download/i);
 
     process.stdout.write('ai-edit.e2e: ok\n');
     ok = true;
