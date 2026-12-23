@@ -1057,7 +1057,7 @@
     const addButton = (comp) => {
       if (!comp || comp === ed.getWrapper()) return;
       if (window.ClaySvgEditor.isEditable(comp)) return;
-      if (!aiState.supported) return;   // 商店版 / Windows:不加按钮
+      if (!aiState.supported) return;
       const tb = comp.get('toolbar');
       if (!tb || !tb.length) return;
       if (tb.some((x) => x.command === 'clay:ai-edit')) return;
@@ -1102,7 +1102,11 @@
     pop.querySelector('.ai-gear').title = t('settings.ai.open');
     pop.querySelector('.ai-gear').onclick = () => { closeAiPopover(); openSettings('ai'); };
     pop.querySelector('.ai-cancel').onclick = () => cancelAiRun(aiState.comps);
-    pop.querySelector('.ai-go').onclick = () => submitAiEdit();
+    pop.querySelector('.ai-go').onclick = () => {
+      if (aiAgentsAvailable().length) { submitAiEdit(); return; }
+      closeAiPopover();
+      openSettings('ai');
+    };
     pop.querySelector('.ai-agent').onchange = (e) => {
       try { localStorage.setItem(AI_AGENT_KEY, e.target.value); } catch (err) { /* 无痕环境 */ }
     };
@@ -1154,7 +1158,8 @@
     else if (agents.some((a) => a.id === saved)) select.value = saved;
     select.hidden = agents.length < 1;
     pop.querySelector('.ai-input').disabled = !agents.length;
-    pop.querySelector('.ai-go').disabled = !agents.length;
+    pop.querySelector('.ai-go').disabled = false;
+    pop.querySelector('.ai-go').textContent = t(agents.length ? 'ai.submit' : 'settings.ai.open');
     pop.hidden = false;
     renderAiPopover();
     if (agents.length && !aiJobFor(comps)) pop.querySelector('.ai-input').focus();
@@ -1193,7 +1198,7 @@
     }
     if (!aiAgentsAvailable().length) {
       setAiBusy(false);
-      setAiMessage(t('ai.noAgents'), true);
+      setAiMessage(t(aiState.cliSupported ? 'ai.noAgents' : 'ai.noApi'), false);
       return;
     }
     // 自定义输入框占位:多选时提示可以用编号指代
@@ -1688,60 +1693,27 @@
     const settings = aiState.settings || { preferred: '', timeoutSec: 180, paths: {} };
     const available = aiAgentsAvailable();
 
-    // 首选 agent + 超时
-    const prefs = document.createElement('div');
-    prefs.className = 'set-grid';
-    prefs.innerHTML =
-      '<label for="set-ai-preferred"></label><select id="set-ai-preferred"></select>' +
-      '<label for="set-ai-timeout"></label><div class="set-inline"><input id="set-ai-timeout" type="number" min="30" max="600" step="10"><span></span></div>';
-    prefs.children[0].textContent = t('settings.ai.preferred');
-    prefs.children[2].textContent = t('settings.ai.timeout');
-    prefs.querySelector('.set-inline span').textContent = t('settings.ai.seconds');
-    const sel = prefs.querySelector('#set-ai-preferred');
-    const auto = document.createElement('option');
-    auto.value = '';
-    auto.textContent = t('settings.ai.preferredAuto');
-    sel.appendChild(auto);
-    available.forEach((a) => {
-      const o = document.createElement('option');
-      o.value = a.id;
-      o.textContent = a.label;
-      sel.appendChild(o);
-    });
-    sel.value = available.some((a) => a.id === settings.preferred) ? settings.preferred : '';
-    sel.onchange = () => saveAiSettings({ preferred: sel.value });
-    const timeout = prefs.querySelector('#set-ai-timeout');
-    timeout.value = String(settings.timeoutSec || 180);
-    timeout.onchange = () => saveAiSettings({ timeoutSec: Number(timeout.value) });
-    mount.appendChild(prefs);
-
     const cliAgents = (aiState.agents || []).filter((a) => a.kind !== 'api');
     const apiAgents = (aiState.agents || []).filter((a) => a.kind === 'api');
 
-    // API 直连(商店版也能用)
-    if (apiAgents.length) {
-      const apiHead = document.createElement('div');
-      apiHead.className = 'set-row-head';
-      apiHead.innerHTML = '<span></span>';
-      apiHead.querySelector('span').textContent = t('settings.ai.api');
-      mount.appendChild(apiHead);
-      const apiList = document.createElement('div');
-      apiList.className = 'set-agents';
-      apiAgents.forEach((a) => apiList.appendChild(buildAgentRow(a)));
-      mount.appendChild(apiList);
-      const apiNote = document.createElement('p');
-      apiNote.className = 'set-note';
-      apiNote.textContent = t('settings.ai.apiHow');
-      mount.appendChild(apiNote);
+    // 有本机 agent 时才需要选“首选”;只有 API 的版本(商店版 / Windows)超时放在接口表单里
+    if (aiState.cliSupported) {
+      const prefs = document.createElement('div');
+      prefs.className = 'set-grid';
+      prefs.appendChild(settingsSelect('set-ai-preferred', t('settings.ai.preferred'),
+        [['', t('settings.ai.preferredAuto')]].concat(available.map((a) => [a.id, a.label])),
+        available.some((a) => a.id === settings.preferred) ? settings.preferred : '',
+        (v) => saveAiSettings({ preferred: v })));
+      prefs.appendChild(aiTimeoutField());
+      mount.appendChild(prefs);
     }
 
-    if (!aiState.cliSupported) {
-      const p = document.createElement('p');
-      p.className = 'set-note';
-      p.textContent = t('settings.ai.cliUnsupported');
-      mount.appendChild(p);
-      return;
-    }
+    const apiList = document.createElement('div');
+    apiList.className = 'set-agents';
+    apiAgents.forEach((a) => apiList.appendChild(buildAgentRow(a)));
+    mount.appendChild(apiList);
+
+    if (!aiState.cliSupported) return;
 
     // 本机 agent 列表
     const head = document.createElement('div');
@@ -1772,7 +1744,23 @@
     mount.appendChild(how);
   }
 
-  /* API 直连那一行:任意 OpenAI 兼容接口。地址、模型存在设置里;Key 只写不读(主进程只回末四位)。
+  function aiTimeoutField() {
+    const field = document.createDocumentFragment();
+    const label = document.createElement('label');
+    label.htmlFor = 'set-ai-timeout';
+    label.textContent = t('settings.ai.timeout');
+    const box = document.createElement('div');
+    box.className = 'set-inline';
+    box.innerHTML = '<input id="set-ai-timeout" type="number" min="30" max="600" step="10"><span></span>';
+    box.querySelector('span').textContent = t('settings.ai.seconds');
+    const input = box.querySelector('input');
+    input.value = String((aiState.settings && aiState.settings.timeoutSec) || 180);
+    input.onchange = () => saveAiSettings({ timeoutSec: Number(input.value) });
+    field.append(label, box);
+    return field;
+  }
+
+  /* API 接口表单:任意 OpenAI 兼容接口。地址、模型存在设置里;Key 只写不读(主进程只回末四位)。
    * 换了接口地址(origin)主进程会删掉 Key 和同意,这里只负责提示。 */
   function buildApiRow(a) {
     const st = aiStatusOf(a);
@@ -1781,33 +1769,35 @@
     row.className = 'set-agent set-api';
     row.dataset.agent = a.id;
     row.innerHTML =
-      '<div class="set-agent-main"><span class="set-dot"></span><b></b><span class="set-ver"></span>' +
-        '<span class="set-status"></span></div>' +
-      '<div class="set-api-fields">' +
-        '<select class="set-preset"></select>' +
-        '<input type="url" class="set-base" autocomplete="off" spellcheck="false"></div>' +
-      '<div class="set-api-fields">' +
-        '<input type="text" class="set-model" autocomplete="off" spellcheck="false" list="set-model-list">' +
-        '<datalist id="set-model-list"></datalist>' +
-        '<button type="button" class="btn btn-soft btn-sm set-list-models"></button></div>' +
-      '<div class="set-api-fields">' +
-        '<input type="password" class="set-key" autocomplete="off" spellcheck="false">' +
-        '<button type="button" class="btn btn-soft btn-sm set-key-save"></button>' +
-        '<button type="button" class="btn btn-soft btn-sm set-key-clear"></button></div>' +
+      '<div class="set-agent-main"><span class="set-dot"></span><b></b><span class="set-status"></span>' +
+        '<button type="button" class="btn btn-soft btn-sm set-test"></button></div>' +
       '<div class="set-agent-detail" hidden></div>' +
-      '<div class="set-consent"><span></span><button type="button" class="set-link set-consent-toggle"></button></div>' +
-      '<div class="set-agent-actions">' +
-        '<button type="button" class="btn btn-soft btn-sm set-test"></button>' +
-        '<button type="button" class="btn btn-soft btn-sm set-key-link"></button>' +
-        '<button type="button" class="btn btn-soft btn-sm set-privacy-link"></button></div>';
+      '<div class="set-grid">' +
+        '<label for="set-api-preset"></label><select id="set-api-preset" class="set-preset"></select>' +
+        '<label for="set-api-base"></label><input id="set-api-base" type="url" class="set-base" autocomplete="off" spellcheck="false">' +
+        '<label for="set-api-key"></label><div class="set-api-field">' +
+          '<input id="set-api-key" type="password" class="set-key" autocomplete="off" spellcheck="false">' +
+          '<button type="button" class="btn btn-soft btn-sm set-key-save"></button>' +
+          '<button type="button" class="btn btn-soft btn-sm set-key-clear"></button>' +
+          '<button type="button" class="btn btn-soft btn-sm set-key-link"></button></div>' +
+        '<label for="set-api-model"></label><div class="set-api-field">' +
+          '<input id="set-api-model" type="text" class="set-model" autocomplete="off" spellcheck="false" list="set-model-list">' +
+          '<datalist id="set-model-list"></datalist>' +
+          '<button type="button" class="btn btn-soft btn-sm set-list-models"></button></div>' +
+        '<span class="set-grid-label set-consent-label"></span><div class="set-consent">' +
+          '<label class="set-check"><input type="checkbox" class="set-consent-toggle"><span></span></label>' +
+          '<button type="button" class="set-link set-privacy-link"></button></div>' +
+      '</div>';
+    [['preset', 'preset'], ['base', 'baseUrl'], ['key', 'key'], ['model', 'model']].forEach(([id, key]) => {
+      row.querySelector('label[for="set-api-' + id + '"]').textContent = key === 'key' ? 'API Key' : t('settings.ai.' + key);
+    });
+    if (!aiState.cliSupported) row.querySelector('.set-grid').appendChild(aiTimeoutField());
     row.querySelector('.set-dot').className = 'set-dot ' + st.key;
     row.querySelector('b').textContent = t('settings.ai.apiTitle');
-    row.querySelector('.set-ver').textContent = a.hasKey ? a.keyHint || '' : '';
     row.querySelector('.set-status').textContent = st.text;
     row.querySelector('.set-status').className = 'set-status ' + st.key;
 
     const preset = row.querySelector('.set-preset');
-    preset.setAttribute('aria-label', t('settings.ai.preset'));
     [{ id: '', label: t('settings.ai.presetCustom') }].concat(a.presets || []).forEach((p) => {
       const o = document.createElement('option');
       o.value = p.id;
@@ -1817,18 +1807,16 @@
     preset.value = a.preset || '';
     const base = row.querySelector('.set-base');
     base.placeholder = t('settings.ai.baseUrlPlaceholder');
-    base.setAttribute('aria-label', t('settings.ai.baseUrl'));
     base.value = a.baseUrl || '';
     preset.onchange = () => {
       const p = (a.presets || []).find((x) => x.id === preset.value);
-      if (!p) { base.focus(); return; }
+      if (!p) { base.focus(); base.select(); return; }
       saveApiEndpoint(a, { baseUrl: p.baseUrl, model: p.model || '' });
     };
     base.onchange = () => saveApiEndpoint(a, { baseUrl: base.value });
 
     const model = row.querySelector('.set-model');
     model.placeholder = t('settings.ai.modelPlaceholder');
-    model.setAttribute('aria-label', t('settings.ai.model'));
     model.value = a.model || '';
     model.disabled = !a.baseUrl;
     const list = row.querySelector('#set-model-list');
@@ -1844,18 +1832,25 @@
     listBtn.onclick = () => listApiModels(a);
 
     const input = row.querySelector('.set-key');
-    input.placeholder = a.hasKey ? t('settings.ai.keyReplace') : t('settings.ai.keyPlaceholder');
-    input.setAttribute('aria-label', t('settings.ai.keyLabel', { agent: a.label }));
+    input.classList.toggle('saved', !!a.hasKey);
+    input.placeholder = a.hasKey ? a.keyHint : t('settings.ai.keyPlaceholder');
     input.disabled = !a.baseUrl;
     const save = row.querySelector('.set-key-save');
     save.textContent = t('settings.ai.keySave');
-    save.disabled = true;
-    input.oninput = () => { save.disabled = !input.value.trim(); };
+    const clear = row.querySelector('.set-key-clear');
+    const link = row.querySelector('.set-key-link');
+    // 输入框右侧只留当下用得上的那个按钮:正在输入 → 保存;已保存 → 删除;还没有 → 获取
+    const syncKeyButtons = () => {
+      const typing = !!input.value.trim();
+      save.hidden = !typing;
+      clear.hidden = typing || !a.hasKey;
+      link.hidden = typing || a.hasKey || !(a.keyUrl && a.preset && window.clay && window.clay.aiOpenKeyPage);
+    };
+    input.oninput = syncKeyButtons;
+    syncKeyButtons();
     input.onkeydown = (e) => { if (e.key === 'Enter' && input.value.trim()) { e.preventDefault(); saveApiKey(a.id, input.value); } };
     save.onclick = () => saveApiKey(a.id, input.value);
-    const clear = row.querySelector('.set-key-clear');
     clear.textContent = t('settings.ai.keyClear');
-    clear.hidden = !a.hasKey;
     clear.onclick = () => saveApiKey(a.id, '');
 
     const detail = row.querySelector('.set-agent-detail');
@@ -1868,21 +1863,22 @@
     testBtn.onclick = async () => { if (await ensureApiConsent(a.id)) testAiAgent(a.id); else renderSettings(); };
     const consent = row.querySelector('.set-consent');
     consent.hidden = !a.baseUrl;
-    consent.querySelector('span').textContent = t(a.consent ? 'settings.ai.consentOn' : 'settings.ai.consentOff', { agent: a.label });
+    const consentLabel = row.querySelector('.set-consent-label');
+    consentLabel.hidden = !a.baseUrl;
+    consentLabel.textContent = t('settings.ai.consent');
+    consent.querySelector('.set-check span').textContent = t('settings.ai.consentAllow', { host: a.host });
     const toggle = consent.querySelector('.set-consent-toggle');
-    toggle.textContent = t(a.consent ? 'settings.ai.consentRevoke' : 'settings.ai.consentGive');
-    toggle.onclick = async () => {
+    toggle.checked = !!a.consent;
+    toggle.onchange = async () => {
       if (a.consent) { await setApiConsent(a.id, false); toast(t('settings.ai.consentRevoked', { agent: a.label })); }
       else await ensureApiConsent(a.id);
       renderSettings();
     };
     const privacy = row.querySelector('.set-privacy-link');
-    privacy.textContent = t('settings.ai.privacy', { agent: a.label });
+    privacy.textContent = t('settings.ai.privacy');
     privacy.hidden = !(a.privacyUrl && a.preset && window.clay && window.clay.aiOpenKeyPage);
     privacy.onclick = () => window.clay.aiOpenKeyPage(a.preset, 'privacy');
-    const link = row.querySelector('.set-key-link');
     link.textContent = t('settings.ai.keyGet');
-    link.hidden = !(a.keyUrl && a.preset && window.clay && window.clay.aiOpenKeyPage);
     link.onclick = () => window.clay.aiOpenKeyPage(a.preset);
     return row;
   }

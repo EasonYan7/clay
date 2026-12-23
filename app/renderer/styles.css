@@ -962,19 +962,21 @@ body.light .empty-card h1 em::after {
 #run-path { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); color: var(--text); }
 #run-note { flex-shrink: 0; margin-left: auto; color: var(--text-3); }
 #canvas-wrap.running #canvas { visibility: hidden; }
-/* API 直连行:Key 输入 + 保存 / 删除 + 模型 */
-.set-api-fields { display: flex; gap: 6px; align-items: center; padding-left: 16px; margin-top: 2px; }
-.set-api-fields [hidden] { display: none; }
-.set-api-fields .set-key, .set-api-fields .set-model, .set-api-fields .set-base, .set-api-fields .set-preset {
-  padding: 4px 8px; border-radius: var(--radius-sm); border: 1px solid var(--border-2);
-  background: var(--surface); color: var(--text); font-size: 12px;
-}
-.set-api-fields .set-key, .set-api-fields .set-model, .set-api-fields .set-base { flex: 1; min-width: 0; font-family: var(--mono); }
-.set-api-fields .set-preset { flex: 0 0 auto; max-width: 42%; }
-.set-api-fields input:focus { outline: none; border-color: var(--accent); }
-.set-api-fields input:disabled { opacity: .5; }
-.set-agents + .set-note { margin-bottom: 16px; }
-.set-api-fields input::placeholder { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-.set-consent { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-left: 16px; color: var(--text-2); font-size: 12px; }
+/* API 接口表单:和“通用”同一套两列网格,输入框占满右列 */
+.set-agents + .set-row-head { margin-top: 18px; }
+.set-api { padding: 12px 14px 14px; gap: 10px; }
+.set-api .set-agent-detail { padding-left: 16px; }
+.set-api .set-grid { margin: 0; grid-template-columns: 96px minmax(0, 1fr); }
+.set-api [hidden] { display: none; }
+.set-api .set-key.saved::placeholder { color: var(--text-2); }
+.set-api .set-preset, .set-api .set-base, .set-api .set-key, .set-api .set-model { width: 100%; max-width: none; min-width: 0; }
+.set-api .set-base, .set-api .set-key, .set-api .set-model { font-family: var(--mono); }
+.set-api input:focus { outline: none; border-color: var(--accent); }
+.set-api input:disabled { opacity: .5; }
+.set-api input::placeholder { color: var(--text-3); }
+.set-api .set-key::placeholder, .set-api .set-model::placeholder { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+.set-api-field { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.set-api-field .btn { flex: none; }
+.set-consent { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .set-link { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; }
 .set-link:hover { text-decoration: underline; }
